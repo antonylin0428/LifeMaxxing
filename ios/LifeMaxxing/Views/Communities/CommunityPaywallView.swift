@@ -75,7 +75,7 @@ struct CommunityPaywallView: View {
                         .font(Theme.font(12))
                         .foregroundStyle(Theme.textSecondary.opacity(0.7))
                         .multilineTextAlignment(.center)
-                        .padding(.bottom, 24)
+                        .padding(.bottom, 24 + Theme.tabBarClearance)
                 }
                 .padding(.horizontal, 28)
             }

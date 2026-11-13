@@ -21,4 +21,21 @@ struct User: Codable, Identifiable {
     let achievements: [String]?
     /// Presigned S3 URL for the user's avatar, present only when they've uploaded one.
     let avatarUrl: String?
+    /// The category the user said they wanted to improve first, chosen during
+    /// onboarding. Purely a personalization hint for what to surface first -
+    /// it never changes which categories are enabled. nil is a valid state:
+    /// accounts created before this field existed simply don't have one.
+    ///
+    /// Kept as the raw string (not CategoryId) on purpose: a category the
+    /// server knows about but this build doesn't must not fail the whole
+    /// /me decode. Read it through `primaryFocusCategory`.
+    let primaryFocus: String?
+    /// Server timestamp of when this account finished onboarding setup.
+    /// nil means either a brand-new account or a legacy account that
+    /// onboarded before the field existed - see OnboardingStatus.
+    let onboardingCompletedAt: String?
+
+    var primaryFocusCategory: CategoryId? {
+        primaryFocus.flatMap(CategoryId.init(rawValue:))
+    }
 }

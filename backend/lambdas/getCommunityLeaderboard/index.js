@@ -33,8 +33,11 @@ exports.handler = async (event) => {
   if (members.length === 0) return http.ok({ communityId, leaderboard: [] });
 
   const memberSubs = members.map((m) => m.userSub);
+  const communityXPBySub = Object.fromEntries(members.map((m) => [m.userSub, m.communityXP || 0]));
 
-  // BatchGetItem user profiles
+  // BatchGetItem user profiles - just for username/rank display now;
+  // the ranking itself comes from each MEMBER# row's own communityXP
+  // (a per-community counter, separate from the user's global totalXP).
   const { Responses } = await ddb.send(new BatchGetCommand({
     RequestItems: {
       [TableNames.USERS]: {
@@ -44,13 +47,16 @@ exports.handler = async (event) => {
   }));
 
   const entries = (Responses?.[TableNames.USERS] || [])
-    .map((u) => ({
-      sub: u.PK.replace('USER#', ''),
-      username: u.username,
-      totalXP: u.totalXP || 0,
-      rank: u.rank,
-      isMe: u.PK === `USER#${userSub}`,
-    }))
+    .map((u) => {
+      const sub = u.PK.replace('USER#', '');
+      return {
+        sub,
+        username: u.username,
+        totalXP: communityXPBySub[sub] ?? 0,
+        rank: u.rank,
+        isMe: u.PK === `USER#${userSub}`,
+      };
+    })
     .sort((a, b) => b.totalXP - a.totalXP);
 
   return http.ok({ communityId, name: community.name, leaderboard: entries });

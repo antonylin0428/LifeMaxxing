@@ -8,13 +8,28 @@ fileprivate func formatNumber(_ value: Double) -> String {
 struct CommunityGoalFeedView: View {
     let communityId: String
     @State private var viewModel: CommunityGoalViewModel
-    @State private var showCompletionSheet = false
+
+    // Completion form - inline on this screen (like the personal Fitness
+    // category screen) rather than a separate sheet, so logging a goal is
+    // one screen, not two.
+    @State private var text = ""
+    @State private var numericText = ""
     @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var selectedImageData: Data?
+    @State private var selectedImage: UIImage?
+    @State private var showPhotoPicker = false
 
     init(communityId: String, goal: CommunityGoal) {
         self.communityId = communityId
         _viewModel = State(initialValue: CommunityGoalViewModel(communityId: communityId, goal: goal))
     }
+
+    private var isCompletedToday: Bool { viewModel.goal.myCompletion != nil }
+    // Once completed today, the goal is locked for the rest of the day - the
+    // backend's conditional write already rejects a second /complete call
+    // for the same day/goal/user with a 409, so there was never a working
+    // "update" path to offer here.
+    private var showingForm: Bool { !isCompletedToday }
 
     var body: some View {
         ZStack {
@@ -22,23 +37,46 @@ struct CommunityGoalFeedView: View {
             ScrollView {
                 VStack(spacing: 20) {
                     goalHeaderCard
-                    completionActionCard
+
+                    if let err = viewModel.submitError {
+                        Text(err)
+                            .font(Theme.font(14))
+                            .foregroundStyle(Color(hex: "FF4444"))
+                            .padding(12)
+                            .frame(maxWidth: .infinity)
+                            .background(Color(hex: "FF4444").opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+
+                    if isCompletedToday {
+                        completedCard
+                    }
+
+                    if showingForm {
+                        if viewModel.goal.trackingType.needsPhoto { photoSection }
+                        if viewModel.goal.trackingType.needsNumber { numericSection }
+                        if viewModel.goal.trackingType.needsText { textSection }
+                        submitButton
+                    }
+
                     feedSection
                 }
                 .padding(20)
+                .padding(.bottom, Theme.tabBarClearance)
             }
             .refreshable { await viewModel.loadFeed() }
         }
         .navigationTitle(viewModel.goal.name)
         .navigationBarTitleDisplayMode(.inline)
         .task { await viewModel.loadFeed() }
-        .sheet(isPresented: $showCompletionSheet) {
-            GoalCompletionSheet(viewModel: viewModel) {
-                showCompletionSheet = false
+        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
+        .onChange(of: selectedPhotoItem) { _, item in
+            Task {
+                if let data = try? await item?.loadTransferable(type: Data.self) {
+                    selectedImageData = data
+                    selectedImage = UIImage(data: data)
+                }
             }
-        }
-        .onChange(of: viewModel.submitSuccess) { _, success in
-            if success { showCompletionSheet = false }
         }
     }
 
@@ -63,7 +101,7 @@ struct CommunityGoalFeedView: View {
                     Image(systemName: goalTrackingIcon(viewModel.goal.trackingType))
                         .font(Theme.font(12))
                         .foregroundStyle(Theme.textSecondary)
-                    Text(numericGoalSubtitle(viewModel.goal) ?? viewModel.goal.trackingType.displayName)
+                    Text("\(numericGoalSubtitle(viewModel.goal) ?? viewModel.goal.trackingType.displayName) · +\(viewModel.goal.xpValue) XP")
                         .font(Theme.font(13))
                         .foregroundStyle(Theme.textSecondary)
                 }
@@ -80,50 +118,183 @@ struct CommunityGoalFeedView: View {
         .cardStyle()
     }
 
-    // MARK: - Completion CTA
+    // MARK: - Completed state
 
-    @ViewBuilder
-    private var completionActionCard: some View {
-        if viewModel.goal.myCompletion == nil {
+    private var completedCard: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(Theme.font(19))
+                .foregroundStyle(Theme.accentGreen)
+            Text("Completed Today")
+                .font(Theme.font(16, .regular))
+                .foregroundStyle(Theme.textPrimary)
+            Spacer()
+        }
+        .padding(16)
+        .background(Theme.accentGreen.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Theme.accentGreen.opacity(0.3), lineWidth: 1)
+        )
+        .accessibilityElement(children: .combine)
+    }
+
+    // MARK: - Completion form
+
+    private var photoSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Photo")
+                .font(Theme.font(14))
+                .foregroundStyle(Theme.textSecondary)
+                .textCase(.uppercase)
+                .tracking(0.6)
+
             Button {
-                showCompletionSheet = true
+                showPhotoPicker = true
             } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "plus.circle.fill")
-                        .font(Theme.font(19))
-                    Text("Complete Today's Goal")
-                        .font(Theme.font(17, .regular))
+                if let image = selectedImage {
+                    Image(uiImage: image)
+                        .resizable().scaledToFill()
+                        .frame(maxWidth: .infinity).frame(height: 200).clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .strokeBorder(Theme.accentGreen, lineWidth: 2)
+                        )
+                } else {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Theme.background)
+                            .frame(maxWidth: .infinity).frame(height: 200)
+                        VStack(spacing: 14) {
+                            Image(systemName: "camera.fill")
+                                .font(Theme.font(37, .regular))
+                                .foregroundStyle(Theme.textSecondary)
+                            Text("Choose a Photo")
+                                .font(Theme.font(16, .regular))
+                                .foregroundStyle(Theme.textSecondary)
+                        }
+                    }
                 }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 52)
-                .background(Theme.ink)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-        } else {
-            Button { showCompletionSheet = true } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(Theme.font(19))
-                        .foregroundStyle(Theme.accentGreen)
-                    Text("Completed Today — Update?")
-                        .font(Theme.font(16, .regular))
-                        .foregroundStyle(Theme.textPrimary)
-                    Spacer()
-                    Image(systemName: "arrow.counterclockwise")
-                        .font(Theme.font(14))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .padding(16)
-                .background(Theme.accentGreen.opacity(0.08))
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Theme.accentGreen.opacity(0.3), lineWidth: 1)
-                )
             }
             .buttonStyle(.plain)
         }
+        .padding(16)
+        .background(Theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.04), radius: 8, x: 0, y: 3)
+    }
+
+    private var numericSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Today's Number")
+                    .font(Theme.font(14))
+                    .foregroundStyle(Theme.textSecondary)
+                    .textCase(.uppercase)
+                    .tracking(0.6)
+                if let target = viewModel.goal.targetValue, let unit = viewModel.goal.unit {
+                    Spacer()
+                    Text("Goal: \((viewModel.goal.direction == .atMost ? "≤" : "≥")) \(formatNumber(target)) \(unit)")
+                        .font(Theme.font(12))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            HStack {
+                TextField("0", text: $numericText)
+                    .keyboardType(.decimalPad)
+                    .font(Theme.font(17))
+                    .padding(14)
+                    .background(Theme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                if let unit = viewModel.goal.unit {
+                    Text(unit)
+                        .font(Theme.font(15))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+        }
+        .padding(16)
+        .background(Theme.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .shadow(color: .black.opacity(0.04), radius: 8, x: 0, y: 3)
+    }
+
+    private var textSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Message")
+                    .font(Theme.font(14))
+                    .foregroundStyle(Theme.textSecondary)
+                    .textCase(.uppercase)
+                    .tracking(0.6)
+                Spacer()
+                Text("\(text.count)/500")
+                    .font(Theme.font(12))
+                    .foregroundStyle(text.count > 450 ? Color(hex: "FF4444") : Theme.textSecondary)
+            }
+
+            ZStack(alignment: .topLeading) {
+                if text.isEmpty {
+                    Text("Share your thoughts or takeaway…")
+                        .font(Theme.font(15))
+                        .foregroundStyle(Theme.textSecondary.opacity(0.6))
+                        .padding(.horizontal, 14).padding(.top, 12)
+                }
+                TextEditor(text: $text)
+                    .font(Theme.font(15))
+                    .frame(minHeight: 100, maxHeight: 180)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .scrollContentBackground(.hidden)
+                    .onChange(of: text) { _, v in if v.count > 500 { text = String(v.prefix(500)) } }
+            }
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Theme.surfaceSecondary, lineWidth: 1)
+            )
+        }
+    }
+
+    private var submitButton: some View {
+        // Only ever shown via showingForm, which is exactly "not completed
+        // today" - so there's no stale myCompletion/"Update" case to handle
+        // here anymore.
+        let canSubmit: Bool = {
+            if viewModel.goal.trackingType.needsPhoto && selectedImageData == nil { return false }
+            if viewModel.goal.trackingType.needsText && text.trimmingCharacters(in: .whitespaces).isEmpty { return false }
+            if viewModel.goal.trackingType.needsNumber && Double(numericText) == nil { return false }
+            return true
+        }()
+
+        return Button {
+            Task {
+                await viewModel.submit(
+                    text: text.isEmpty ? nil : text, imageData: selectedImageData,
+                    numericValue: Double(numericText))
+            }
+        } label: {
+            Group {
+                if viewModel.isSubmitting {
+                    HStack(spacing: 5) {
+                        ForEach(0..<3, id: \.self) { _ in
+                            Circle().fill(Color.white.opacity(0.8)).frame(width: 6, height: 6)
+                        }
+                    }
+                } else {
+                    Text("Submit")
+                        .font(Theme.font(17, .regular))
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(maxWidth: .infinity).frame(height: 52)
+            .background(canSubmit ? Theme.ink : Theme.surfaceSecondary)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .disabled(!canSubmit || viewModel.isSubmitting)
     }
 
     // MARK: - Feed
@@ -201,7 +372,10 @@ struct CommunityGoalFeedView: View {
                     Spacer()
                 }
 
-                if let value = post.numericValue {
+                // Numeric goals (e.g. "1 gallon of water") deliberately show
+                // only who completed it and when - no logged number, no
+                // checkmark/miss badge. Photo/text/both goals are unaffected.
+                if viewModel.goal.trackingType != .numeric, let value = post.numericValue {
                     HStack(spacing: 6) {
                         Image(systemName: (post.metTarget ?? true) ? "checkmark.circle.fill" : "xmark.circle.fill")
                             .foregroundStyle((post.metTarget ?? true) ? Theme.accentGreen : Color(hex: "FF4444"))
@@ -285,231 +459,5 @@ struct CommunityGoalFeedView: View {
         if s < 3600 { return "\(s / 60)m ago" }
         if s < 86400 { return "\(s / 3600)h ago" }
         return "\(s / 86400)d ago"
-    }
-}
-
-// MARK: - Goal Completion Sheet
-
-struct GoalCompletionSheet: View {
-    @Bindable var viewModel: CommunityGoalViewModel
-    let onDismiss: () -> Void
-
-    @State private var text = ""
-    @State private var numericText = ""
-    @State private var selectedPhotoItem: PhotosPickerItem?
-    @State private var selectedImageData: Data?
-    @State private var selectedImage: UIImage?
-    @State private var showPhotoPicker = false
-
-    var body: some View {
-        // No inner NavigationStack here on purpose - a NavigationStack
-        // nested inside this .sheet, combined with the PhotosPicker further
-        // inside it, is exactly the kind of extra presentation layering
-        // that's a known source of stuck/unresponsive sheets after a system
-        // picker dismisses. A plain header row avoids it entirely.
-        VStack(spacing: 0) {
-            HStack {
-                Button("Cancel") { onDismiss() }
-                    .foregroundStyle(Theme.textSecondary)
-                Spacer()
-                Text(viewModel.goal.myCompletion == nil ? "Complete Goal" : "Update Completion")
-                    .font(Theme.font(16, .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                Spacer()
-                Color.clear.frame(width: 44)
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
-
-            ZStack {
-                Theme.background.ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 20) {
-                        if let err = viewModel.submitError {
-                            Text(err)
-                                .font(Theme.font(14))
-                                .foregroundStyle(Color(hex: "FF4444"))
-                                .padding(12)
-                                .frame(maxWidth: .infinity)
-                                .background(Color(hex: "FF4444").opacity(0.08))
-                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        }
-
-                        if viewModel.goal.trackingType.needsPhoto {
-                            photoSection
-                        }
-
-                        if viewModel.goal.trackingType.needsNumber {
-                            numericSection
-                        }
-
-                        if viewModel.goal.trackingType.needsText {
-                            textSection
-                        }
-
-                        submitButton
-                    }
-                    .padding(20)
-                }
-            }
-        }
-        .onChange(of: selectedPhotoItem) { _, item in
-            Task {
-                if let data = try? await item?.loadTransferable(type: Data.self) {
-                    selectedImageData = data
-                    selectedImage = UIImage(data: data)
-                }
-            }
-        }
-    }
-
-    private var photoSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Photo")
-                .font(Theme.font(14))
-                .foregroundStyle(Theme.textSecondary)
-                .textCase(.uppercase)
-                .tracking(0.6)
-
-            Button {
-                showPhotoPicker = true
-            } label: {
-                if let image = selectedImage {
-                    Image(uiImage: image)
-                        .resizable().scaledToFill()
-                        .frame(maxWidth: .infinity).frame(height: 200).clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Theme.accentGreen, lineWidth: 2)
-                        )
-                } else {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Theme.surfaceSecondary)
-                            .frame(maxWidth: .infinity).frame(height: 160)
-                        VStack(spacing: 8) {
-                            Image(systemName: "camera.fill")
-                                .font(Theme.font(29))
-                                .foregroundStyle(Theme.textSecondary.opacity(0.5))
-                            Text("Tap to add photo")
-                                .font(Theme.font(15))
-                                .foregroundStyle(Theme.textSecondary)
-                        }
-                    }
-                }
-            }
-            .buttonStyle(.plain)
-            // The modifier form of the picker (vs. the inline PhotosPicker
-            // button component) - the inline form combined with this sheet's
-            // .presentationDetents is a known source of a stuck dismissal
-            // transition that eats all touch input after selecting a photo.
-            .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
-        }
-    }
-
-    private var numericSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Today's Number")
-                    .font(Theme.font(14))
-                    .foregroundStyle(Theme.textSecondary)
-                    .textCase(.uppercase)
-                    .tracking(0.6)
-                if let target = viewModel.goal.targetValue, let unit = viewModel.goal.unit {
-                    Spacer()
-                    Text("Goal: \((viewModel.goal.direction == .atMost ? "≤" : "≥")) \(formatNumber(target)) \(unit)")
-                        .font(Theme.font(12))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            HStack {
-                TextField("0", text: $numericText)
-                    .keyboardType(.decimalPad)
-                    .font(Theme.font(17))
-                    .padding(14)
-                    .background(Theme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                if let unit = viewModel.goal.unit {
-                    Text(unit)
-                        .font(Theme.font(15))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-        }
-    }
-
-    private var textSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Message")
-                    .font(Theme.font(14))
-                    .foregroundStyle(Theme.textSecondary)
-                    .textCase(.uppercase)
-                    .tracking(0.6)
-                Spacer()
-                Text("\(text.count)/500")
-                    .font(Theme.font(12))
-                    .foregroundStyle(text.count > 450 ? Color(hex: "FF4444") : Theme.textSecondary)
-            }
-
-            ZStack(alignment: .topLeading) {
-                if text.isEmpty {
-                    Text("Share your thoughts or takeaway…")
-                        .font(Theme.font(15))
-                        .foregroundStyle(Theme.textSecondary.opacity(0.6))
-                        .padding(.horizontal, 14).padding(.top, 12)
-                }
-                TextEditor(text: $text)
-                    .font(Theme.font(15))
-                    .frame(minHeight: 100, maxHeight: 180)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .scrollContentBackground(.hidden)
-                    .onChange(of: text) { _, v in if v.count > 500 { text = String(v.prefix(500)) } }
-            }
-            .background(Theme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Theme.surfaceSecondary, lineWidth: 1)
-            )
-        }
-    }
-
-    private var submitButton: some View {
-        let canSubmit: Bool = {
-            if viewModel.goal.trackingType.needsPhoto && selectedImageData == nil
-                && viewModel.goal.myCompletion?.hasPhoto != true { return false }
-            if viewModel.goal.trackingType.needsText && text.trimmingCharacters(in: .whitespaces).isEmpty { return false }
-            if viewModel.goal.trackingType.needsNumber && Double(numericText) == nil { return false }
-            return true
-        }()
-
-        return Button {
-            Task {
-                await viewModel.submit(
-                    text: text.isEmpty ? nil : text, imageData: selectedImageData,
-                    numericValue: Double(numericText))
-            }
-        } label: {
-            Group {
-                if viewModel.isSubmitting {
-                    HStack(spacing: 5) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            Circle().fill(Color.white.opacity(0.8)).frame(width: 6, height: 6)
-                        }
-                    }
-                } else {
-                    Text(viewModel.goal.myCompletion == nil ? "Submit" : "Update")
-                        .font(Theme.font(17, .regular))
-                        .foregroundStyle(.white)
-                }
-            }
-            .frame(maxWidth: .infinity).frame(height: 52)
-            .background(canSubmit ? Theme.ink : Theme.surfaceSecondary)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .disabled(!canSubmit || viewModel.isSubmitting)
     }
 }

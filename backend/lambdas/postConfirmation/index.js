@@ -7,12 +7,13 @@
 
 const { PutCommand } = require('@aws-sdk/lib-dynamodb');
 const { dynamo, DEFAULT_TIMEZONE } = require('lifemaxxing-shared');
+const { derivePlaceholderUsername } = require('./derivePlaceholderUsername');
 
 const { ddb, TableNames } = dynamo;
 
 exports.handler = async (event) => {
   const { sub, email, preferred_username: preferredUsername } = event.request.userAttributes;
-  const username = preferredUsername || event.userName;
+  const username = preferredUsername || derivePlaceholderUsername(email, sub);
   const nowIso = new Date().toISOString();
 
   await ddb.send(new PutCommand({

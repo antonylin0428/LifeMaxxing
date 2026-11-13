@@ -8,3 +8,12 @@
 # Environment / secrets
 .env
 *.env.local
+
+# Claude Code local-only state (personal permissions, runtime lock files)
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+
+# Claude Code tooling/skill packages - not app source, don't belong in the repo
+.claude/skills/
+.claude/agents/
+.apple-design-skill/

@@ -2,6 +2,72 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: LifeMaxxing backend - Cognito + HTTP API + Lambda + DynamoDB (on-demand)
 
+Parameters:
+  AppleAppId:
+    Type: String
+    Default: ''
+    Description: >
+      Numeric Apple App ID (App Store Connect → App Information). Required
+      for SignedDataVerifier to validate purchase JWS in the Production
+      environment; optional in Sandbox. Pass via
+      --parameter-overrides AppleAppId=<id> or samconfig.toml.
+  AppleEnvironment:
+    Type: String
+    Default: Production
+    AllowedValues: [Sandbox, Production]
+    Description: Which Apple environment SignedDataVerifier checks purchases against.
+
+  # --- Sign in with Apple / Google federation (Cognito Lite-tier social IdPs) ---
+  # All four left blank by default so this template keeps deploying before
+  # either provider is configured. Pass real values via
+  # --parameter-overrides at deploy time - never commit them. NoEcho hides
+  # them from the CloudFormation console/CLI output; it is not encryption at
+  # rest, but it's the right tool here since these are deploy-time secrets
+  # for a template that already has no Secrets Manager dependency, and
+  # adding one would be unneeded extra cost for four values.
+  AppleSignInServicesId:
+    Type: String
+    Default: ''
+    Description: >
+      Sign in with Apple Services ID (Apple Developer → Identifiers →
+      Services IDs). Distinct from AppleAppId above (that one is for StoreKit
+      purchase verification, not auth). Leave blank to skip provisioning the
+      Apple identity provider.
+  AppleSignInTeamId:
+    Type: String
+    Default: ''
+    Description: Apple Developer Team ID (top-right of the Apple Developer membership page).
+  AppleSignInKeyId:
+    Type: String
+    Default: ''
+    Description: Key ID for the "Sign in with Apple" private key (Apple Developer → Keys).
+  AppleSignInPrivateKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: >
+      Contents of the downloaded .p8 private key for Sign in with Apple,
+      including the -----BEGIN/END PRIVATE KEY----- lines. Pass with the
+      literal newlines preserved, e.g. via
+      --parameter-overrides AppleSignInPrivateKey="$(cat AuthKey_XXXX.p8)".
+
+  GoogleOAuthClientId:
+    Type: String
+    Default: ''
+    Description: >
+      OAuth 2.0 Web application client ID from Google Cloud Console →
+      Credentials. Leave blank to skip provisioning the Google identity
+      provider.
+  GoogleOAuthClientSecret:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: OAuth 2.0 client secret paired with GoogleOAuthClientId.
+
+Conditions:
+  HasAppleSignIn: !Not [!Equals [!Ref AppleSignInServicesId, '']]
+  HasGoogleSignIn: !Not [!Equals [!Ref GoogleOAuthClientId, '']]
+
 Globals:
   Function:
     Runtime: nodejs20.x
@@ -75,15 +141,103 @@ Resources:
       Principal: cognito-idp.amazonaws.com
       SourceArn: !GetAtt CognitoUserPool.Arn
 
+  # Classic Hosted UI domain (NOT Managed Login - that's an Essentials/Plus
+  # branding feature we don't need). The classic Hosted UI's /oauth2/authorize
+  # and /oauth2/idpresponse endpoints are available on every feature plan,
+  # including the Lite tier this pool stays on. Account ID is folded into the
+  # prefix so it's globally unique across all of Cognito without needing a
+  # user-chosen name. Created unconditionally - an unused Hosted UI domain
+  # costs nothing, and both identity providers below need it to exist.
+  CognitoUserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Properties:
+      UserPoolId: !Ref CognitoUserPool
+      Domain: !Sub "lifemaxxing-${AWS::AccountId}"
+      # Pin hosted UI (classic) explicitly rather than relying on an
+      # undocumented default - AWS's own CreateUserPoolDomain reference
+      # doesn't state what version applies when this is omitted, and classic
+      # (1) is also the only option this pool keeps access to if it's ever
+      # moved to the Lite feature plan.
+      ManagedLoginVersion: 1
+
+  # Native "social" identity provider types (Google / SignInWithApple), NOT
+  # generic OIDC - this is what keeps federation billed at Cognito's social
+  # sign-in rate (10,000 free MAU/month on Lite) instead of the separate,
+  # pricier SAML/OIDC bucket (50 free MAU, flat $0.015/MAU on every tier).
+  # Each is skipped entirely until its real credentials are supplied, so this
+  # template keeps deploying with neither, either, or both configured.
+  GoogleIdentityProvider:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: HasGoogleSignIn
+    Properties:
+      UserPoolId: !Ref CognitoUserPool
+      ProviderName: Google
+      ProviderType: Google
+      ProviderDetails:
+        client_id: !Ref GoogleOAuthClientId
+        client_secret: !Ref GoogleOAuthClientSecret
+        authorize_scopes: "openid email profile"
+      AttributeMapping:
+        email: email
+        username: sub
+        email_verified: email_verified
+
+  AppleIdentityProvider:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: HasAppleSignIn
+    Properties:
+      UserPoolId: !Ref CognitoUserPool
+      ProviderName: SignInWithApple
+      ProviderType: SignInWithApple
+      ProviderDetails:
+        client_id: !Ref AppleSignInServicesId
+        team_id: !Ref AppleSignInTeamId
+        key_id: !Ref AppleSignInKeyId
+        private_key: !Ref AppleSignInPrivateKey
+        authorize_scopes: "email name"
+      AttributeMapping:
+        email: email
+        username: sub
+
   CognitoUserPoolClient:
     Type: AWS::Cognito::UserPoolClient
     Properties:
       UserPoolId: !Ref CognitoUserPool
       ClientName: lifemaxxing-ios
-      GenerateSecret: false # public mobile client, no client secret
+      GenerateSecret: false # public mobile client, no client secret - PKCE is the protection
       ExplicitAuthFlows:
         - ALLOW_USER_SRP_AUTH
         - ALLOW_REFRESH_TOKEN_AUTH
+      # Deliberately !Ref the IdP resources here instead of hardcoding the
+      # literal "Google"/"SignInWithApple" strings (Ref on a
+      # UserPoolIdentityProvider returns its ProviderName). This gives
+      # CloudFormation a real, Condition-aware implicit dependency: it only
+      # waits on an IdP, and only requires it to exist, inside the exact
+      # branch where that IdP is actually being created. An explicit
+      # unconditional DependsOn here would be wrong - per AWS's own
+      # documented Condition behavior, a resource that depends on a
+      # conditionally-skipped resource is ALSO skipped, which would have
+      # silently blocked creating this client entirely (breaking existing
+      # email/password sign-in for everyone) on any deploy where one
+      # provider's credentials aren't configured yet.
+      SupportedIdentityProviders:
+        - COGNITO
+        - !If [HasGoogleSignIn, !Ref GoogleIdentityProvider, !Ref "AWS::NoValue"]
+        - !If [HasAppleSignIn, !Ref AppleIdentityProvider, !Ref "AWS::NoValue"]
+      AllowedOAuthFlows:
+        - code
+      AllowedOAuthFlowsUserPoolClient: true
+      AllowedOAuthScopes:
+        - openid
+        - email
+        - profile
+      # Custom URL scheme the iOS app owns - see Constants.oauthRedirectURI.
+      # ASWebAuthenticationSession intercepts this scheme directly; it does
+      # NOT require a CFBundleURLTypes entry in Info.plist.
+      CallbackURLs:
+        - lifemaxxing://auth/callback
+      LogoutURLs:
+        - lifemaxxing://auth/callback
 
   # ---------------------------------------------------------------------
   # API Gateway HTTP API with a native Cognito JWT authorizer. Every route
@@ -268,6 +422,15 @@ Resources:
           - Id: DeleteAfter30Days
             Status: Enabled
             ExpirationInDays: 30
+          # Community feed photos are only ever shown for 24h (see
+          # getCommunityFeed/getCommunityGoalFeed's rolling window) and
+          # nothing reads them after that - this rule (evaluated before the
+          # 30-day one ever gets a chance to) is what actually removes the
+          # file from storage, not just from the feed query.
+          - Id: DeleteCommunityFeedAfter1Day
+            Status: Enabled
+            ExpirationInDays: 1
+            Prefix: community-feed/
       CorsConfiguration:
         CorsRules:
           - AllowedMethods:
@@ -374,8 +537,13 @@ Resources:
             - Effect: Allow
               Action:
                 - dynamodb:GetItem
+                - dynamodb:Query
               Resource:
                 - !GetAtt CategoryStatsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource:
                 - !GetAtt UsersTable.Arn
             - Effect: Allow
               Action:
@@ -426,7 +594,9 @@ Resources:
       Policies:
         - Statement:
             - Effect: Allow
-              Action: dynamodb:GetItem
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
               Resource: !GetAtt UsersTable.Arn
             - Effect: Allow
               Action: s3:GetObject
@@ -518,11 +688,18 @@ Resources:
 
   # Dev-only entitlement toggle - gated by ENVIRONMENT=dev env var at runtime.
   # Returns 404 in production. Remove this function entirely post-launch.
+  # TESTING-ONLY backdoor around the community-access paywall - see the
+  # warning comment in lambdas/setMockPremium/index.js. Remove the
+  # ENVIRONMENT variable below (or delete this function) before real
+  # payments go live; until then, any signed-in user can call this route.
   SetMockPremiumFunction:
     Type: AWS::Serverless::Function
     Properties:
       CodeUri: lambdas/setMockPremium/
       Handler: index.handler
+      Environment:
+        Variables:
+          ENVIRONMENT: dev
       Policies:
         - Statement:
             - Effect: Allow
@@ -544,7 +721,9 @@ Resources:
       Policies:
         - Statement:
             - Effect: Allow
-              Action: dynamodb:GetItem
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
               Resource: !GetAtt UsersTable.Arn
             - Effect: Allow
               Action: dynamodb:PutItem
@@ -575,6 +754,26 @@ Resources:
             Path: /communities/{communityId}
             Method: GET
 
+  UpdateCommunityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/updateCommunity/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt CommunitiesTable.Arn
+      Events:
+        UpdateCommunity:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /communities/{communityId}
+            Method: PUT
+
   JoinCommunityFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -596,6 +795,118 @@ Resources:
           Properties:
             ApiId: !Ref HttpApi
             Path: /communities/{communityId}/join
+            Method: POST
+
+  JoinCommunityByCodeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/joinCommunityByCode/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt CommunitiesTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt CommunitiesTable.Arn
+      Events:
+        JoinCommunityByCode:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /communities/join-by-code
+            Method: POST
+
+  InviteToCommunityFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/inviteToCommunity/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource:
+                - !GetAtt CommunitiesTable.Arn
+                - !GetAtt FriendshipsTable.Arn
+            - Effect: Allow
+              Action: dynamodb:PutItem
+              Resource: !GetAtt CommunitiesTable.Arn
+      Events:
+        InviteToCommunity:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /communities/{communityId}/invite
+            Method: POST
+
+  ListCommunityInvitesFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/listCommunityInvites/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource:
+                - !GetAtt CommunitiesTable.Arn
+                - !Sub "${CommunitiesTable.Arn}/index/GSI1"
+      Events:
+        ListCommunityInvites:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /me/community-invites
+            Method: GET
+
+  AcceptCommunityInviteFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/acceptCommunityInvite/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt CommunitiesTable.Arn
+            - Effect: Allow
+              # TransactWriteItems alone isn't enough - DynamoDB also checks
+              # the individual item-level action used by each TransactItem
+              # (Delete/Put/Update here), so each needs its own grant too.
+              Action:
+                - dynamodb:TransactWriteItems
+                - dynamodb:DeleteItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+              Resource: !GetAtt CommunitiesTable.Arn
+      Events:
+        AcceptCommunityInvite:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /communities/{communityId}/invite/accept
+            Method: POST
+
+  DeclineCommunityInviteFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/declineCommunityInvite/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:DeleteItem
+              Resource: !GetAtt CommunitiesTable.Arn
+      Events:
+        DeclineCommunityInvite:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /communities/{communityId}/invite/decline
             Method: POST
 
   ListMyCommunitiesFunction:
@@ -799,6 +1110,9 @@ Resources:
               Resource:
                 - !GetAtt CommunitiesTable.Arn
                 - !GetAtt UsersTable.Arn
+            - Effect: Allow
+              Action: dynamodb:UpdateItem
+              Resource: !GetAtt CommunitiesTable.Arn
             - Effect: Allow
               Action: dynamodb:PutItem
               Resource: !GetAtt CommunityFeedTable.Arn
@@ -1119,8 +1433,10 @@ Resources:
 
   # Apple App Store Server Notifications webhook. Public endpoint (no Cognito)
   # because Apple sends the JWT-signed payload directly, not through a user session.
-  # Verifies Apple's signed JWS transaction, deduplicates via PurchaseEventsTable,
-  # and sets hasCommunityAccess=true on the matching user.
+  # Cryptographically verifies Apple's signed JWS (notification envelope +
+  # nested transaction) against Apple's root CA via SignedDataVerifier,
+  # deduplicates via PurchaseEventsTable, and grants one communityCreateCredits
+  # on the matching user.
   AppleWebhookFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -1128,7 +1444,9 @@ Resources:
       Handler: index.handler
       Environment:
         Variables:
-          APPLE_BUNDLE_ID: com.lifemaxxing.app
+          APPLE_BUNDLE_ID: com.antonylin.lifemaxxing
+          APPLE_APP_ID: !Ref AppleAppId
+          APPLE_ENVIRONMENT: !Ref AppleEnvironment
       Policies:
         - Statement:
             - Effect: Allow
@@ -1155,9 +1473,10 @@ Resources:
               Authorizer: NONE
 
   # Called by iOS immediately after a successful StoreKit purchase to grant
-  # access without waiting for the async Apple webhook. Protected by Cognito
-  # (user must be signed in). Verifies the signed transaction with Apple's
-  # App Store Server API, deduplicates, and sets hasCommunityAccess=true.
+  # a community-creation credit without waiting for the async Apple webhook.
+  # Protected by Cognito (user must be signed in). Cryptographically verifies
+  # the signed transaction against Apple's root CA via SignedDataVerifier,
+  # deduplicates, and grants one communityCreateCredits.
   VerifyApplePurchaseFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -1165,7 +1484,9 @@ Resources:
       Handler: index.handler
       Environment:
         Variables:
-          APPLE_BUNDLE_ID: com.lifemaxxing.app
+          APPLE_BUNDLE_ID: com.antonylin.lifemaxxing
+          APPLE_APP_ID: !Ref AppleAppId
+          APPLE_ENVIRONMENT: !Ref AppleEnvironment
       Policies:
         - Statement:
             - Effect: Allow
@@ -1192,6 +1513,9 @@ Outputs:
     Value: !Ref CognitoUserPool
   CognitoUserPoolClientId:
     Value: !Ref CognitoUserPoolClient
+  CognitoHostedUIDomain:
+    Description: Classic Hosted UI domain - use as Constants.cognitoDomain (no https://, no trailing slash).
+    Value: !Sub "lifemaxxing-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"
   UsersTableName:
     Value: !Ref UsersTable
   CategoryStatsTableName:

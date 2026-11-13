@@ -45,6 +45,15 @@ struct XPRewardOverlay: View {
                     .padding(.vertical, 8)
                     .background(Color(hex: "FFE07A").opacity(0.5))
                     .clipShape(Capsule())
+                } else if let next = result.newRank.next {
+                    // Distance to the next rank, from the server's own
+                    // newTotalXP against the display-only threshold table the
+                    // dashboard progress bar already uses. Nothing here
+                    // decides a rank - the server already did that.
+                    let remaining = max(next.xpRequired - result.newTotalXP, 0)
+                    Text("\(remaining) XP to \(next.displayName)")
+                        .font(Theme.font(13))
+                        .foregroundStyle(Theme.textSecondary)
                 }
 
                 Text("Tap to dismiss")

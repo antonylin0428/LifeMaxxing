@@ -1,5 +1,14 @@
 import SwiftUI
 
+/// Navigation value for pushing a category's detail screen - see
+/// CommunityGoalNavigationTarget's doc comment (Models/CommunityGoal.swift) for why this
+/// wrapper + top-level .navigationDestination(for:) pattern is required instead of
+/// NavigationLink(destination:): CategoryDetailView owns substantial @State (timers,
+/// photo picker, goal editing), so it must never be eagerly reconstructed on re-render.
+struct CategoryNavigationTarget: Hashable {
+    let categoryId: CategoryId
+}
+
 /// Dashboard — all XP/rank/streak values sourced from the server.
 /// Nothing is computed or guessed client-side.
 struct HomeView: View {
@@ -15,17 +24,27 @@ struct HomeView: View {
                     header
                     heroCard
                     weekStrip
+                    if isFirstWinPending {
+                        firstWinCard
+                    }
                     questsSection
                     achievementsSection
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 16)
-                .padding(.bottom, 36)
+                .padding(.bottom, 36 + Theme.tabBarClearance)
             }
         }
         .lmBackground()
+        .navigationDestination(for: CategoryNavigationTarget.self) { target in
+            let stat = viewModel.categories.first { $0.categoryId == target.categoryId }
+            CategoryDetailView(categoryId: target.categoryId, initialStat: stat) {
+                Task { await viewModel.load() }
+            }
+        }
         .refreshable { await viewModel.load() }
         .task {
+            Analytics.shared.logOnce(.homeFirstView)
             await viewModel.load()
             appState.completedTodayIds = Set(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
         }
@@ -44,6 +63,65 @@ struct HomeView: View {
                     .padding(.bottom, 8)
             }
         }
+    }
+
+    // MARK: - First Win
+
+    /// True until the account has its first server-confirmed completion.
+    /// Read entirely from server state (total XP and per-category completion
+    /// dates) - nothing here is inferred from a local flag, so it clears the
+    /// moment the backend confirms the first goal and never reappears.
+    private var isFirstWinPending: Bool {
+        guard let user = viewModel.user else { return false }
+        guard user.totalXP == 0 else { return false }
+        return viewModel.categories.allSatisfy { $0.lastCompletedDate == nil }
+    }
+
+    private var firstWinCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Your first level starts now")
+                    .font(Theme.font(21))
+                    .foregroundStyle(Theme.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Complete one goal to earn your first XP and start building momentum.")
+                    .font(Theme.font(14))
+                    .foregroundStyle(Theme.ink.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            // Points at the category they picked during onboarding, and opens
+            // the ordinary detail screen - the same one every existing user
+            // completes goals from. No shortcut, no separate task system.
+            if let focus = viewModel.user?.primaryFocusCategory {
+                NavigationLink(value: CategoryNavigationTarget(categoryId: focus)) {
+                    HStack(spacing: 10) {
+                        Image(systemName: focus.systemImageName)
+                            .font(Theme.font(15, .regular))
+                        Text("Start with \(focus.displayName)")
+                            .font(Theme.font(15))
+                        Spacer()
+                        Image(systemName: "arrow.right")
+                            .font(Theme.font(13, .regular))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
+                    .background(Theme.ink)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens \(focus.displayName) so you can complete today's goal")
+            } else {
+                Text("Pick any goal below to get started.")
+                    .font(Theme.font(14))
+                    .foregroundStyle(Theme.ink.opacity(0.6))
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.accent.opacity(0.18))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     // MARK: - Header
@@ -264,7 +342,6 @@ struct HomeView: View {
         // to show (required always included). API stats enrich cards with
         // streak/completion info when available.
         let ids = appState.localCategoryIds
-        let statMap = Dictionary(uniqueKeysWithValues: viewModel.categories.map { ($0.categoryId, $0) })
 
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -280,28 +357,13 @@ struct HomeView: View {
                     .offset(y: 4)
             }
 
-            mergedBentoGrid(ids, statMap: statMap)
-        }
-        .padding(.top, 4)
-    }
-
-    private func mergedBentoGrid(_ ids: [CategoryId], statMap: [CategoryId: CategoryStat]) -> some View {
-        VStack(spacing: 12) {
             if let first = ids.first {
-                let stat = statMap[first]
-                NavigationLink {
-                    CategoryDetailView(categoryId: first, initialStat: stat, onComplete: {
-                        Task { await viewModel.load() }
-                    })
-                } label: {
-                    if let s = stat {
-                        questCardLarge(s)
-                    } else {
-                        localCardLarge(first)
-                    }
+                NavigationLink(value: CategoryNavigationTarget(categoryId: first)) {
+                    questCard(first, large: true)
                 }
                 .buttonStyle(.plain)
             }
+
             let rest = ids.dropFirst()
             if !rest.isEmpty {
                 LazyVGrid(
@@ -309,185 +371,54 @@ struct HomeView: View {
                     spacing: 12
                 ) {
                     ForEach(Array(rest), id: \.id) { cat in
-                        let stat = statMap[cat]
-                        NavigationLink {
-                            CategoryDetailView(categoryId: cat, initialStat: stat, onComplete: {
-                                Task { await viewModel.load() }
-                            })
-                        } label: {
-                            if let s = stat {
-                                questCardSmall(s)
-                            } else {
-                                localCardSmall(cat)
-                            }
+                        NavigationLink(value: CategoryNavigationTarget(categoryId: cat)) {
+                            questCard(cat, large: false)
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
         }
+        .padding(.top, 4)
     }
 
+    private func questCard(_ categoryId: CategoryId, large: Bool) -> some View {
+        let done = appState.completedTodayIds.contains(categoryId)
 
-    private func questCardLarge(_ category: CategoryStat) -> some View {
-        let done = appState.completedTodayIds.contains(category.categoryId)
-
-        return HStack(spacing: 0) {
-            // Left content
-            VStack(alignment: .leading, spacing: 8) {
-                // Status pill
-                if done {
-                    Label("Done today", systemImage: "checkmark.circle.fill")
-                        .font(Theme.font(12, .regular))
-                        .foregroundStyle(Theme.ink.opacity(0.6))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(.white.opacity(0.55))
-                        .clipShape(Capsule())
-                } else if category.currentStreak > 0 {
-                    HStack(spacing: 4) {
-                        Image(systemName: "flame.fill")
-                            .foregroundStyle(Theme.accent)
-                        Text("\(category.currentStreak) day streak")
-                    }
-                    .font(Theme.font(12, .regular))
-                    .foregroundStyle(Theme.ink.opacity(0.6))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(.white.opacity(0.55))
-                    .clipShape(Capsule())
-                }
-
-                Text(category.categoryId.displayName)
-                    .font(Theme.font(23))
-                    .foregroundStyle(Theme.ink)
-                    .opacity(done ? 0.5 : 1)
-
-                Text(shortPrompt(category.categoryId))
-                    .font(Theme.font(13))
-                    .foregroundStyle(Theme.ink.opacity(0.55))
-                    .lineLimit(2)
-            }
-            .padding(16)
-
-            Spacer()
-
-            // Right: icon + arrow
-            VStack(alignment: .trailing, spacing: 8) {
-                Image(systemName: category.categoryId.systemImageName)
-                    .font(Theme.font(39, .regular))
-                    .foregroundStyle(.black.opacity(0.12))
-
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top) {
                 ZStack {
                     Circle()
-                        .fill(.white.opacity(0.65))
-                        .frame(width: 30, height: 30)
-                    Image(systemName: done ? "checkmark" : "arrow.right")
-                        .font(Theme.font(12, .regular))
-                        .foregroundStyle(Theme.ink.opacity(0.6))
+                        .fill(Theme.surface)
+                        .frame(width: 38, height: 38)
+                    Image(systemName: categoryId.systemImageName)
+                        .font(.system(size: 14, weight: .light))
+                        .foregroundStyle(Theme.ink.opacity(0.75))
                 }
-            }
-            .padding(.trailing, 16)
-            .padding(.vertical, 16)
-        }
-        .frame(height: 140)
-        .background(done ? category.categoryId.color.opacity(0.4) : category.categoryId.color)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-    }
 
-    private func shortPrompt(_ cat: CategoryId) -> String {
-        switch cat {
-        case .fitness:          return "Complete your workout for today."
-        case .screenDiscipline: return "Stay off social media and be present."
-        case .focus:            return "Put in deep, focused work or study."
-        case .personalGoals:    return "Make progress on one personal goal."
-        case .reflection:       return "Journal, meditate, or reflect today."
-        case .spiritual:        return "Engage in prayer or spiritual practice."
-        }
-    }
+                Spacer()
 
-    private func questCardSmall(_ category: CategoryStat) -> some View {
-        let done = appState.completedTodayIds.contains(category.categoryId)
-
-        return ZStack(alignment: .bottomLeading) {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(done ? category.categoryId.color.opacity(0.4) : category.categoryId.color)
-
-            Image(systemName: category.categoryId.systemImageName)
-                .font(Theme.font(41, .regular))
-                .foregroundStyle(.black.opacity(0.10))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(.top, 10)
-                .padding(.trailing, 10)
-                .allowsHitTesting(false)
-
-            VStack(alignment: .leading, spacing: 4) {
                 if done {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(Theme.font(14, .regular))
-                        .foregroundStyle(Theme.ink.opacity(0.45))
-                }
-                Text(category.categoryId.displayName)
-                    .font(Theme.font(15))
-                    .foregroundStyle(Theme.ink)
-                    .opacity(done ? 0.5 : 1)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(12)
-        }
-        .frame(height: 114)
-    }
-
-    // Local card variants (no CategoryStat, just CategoryId)
-    private func localCardLarge(_ cat: CategoryId) -> some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(cat.displayName)
-                    .font(Theme.font(23))
-                    .foregroundStyle(Theme.ink)
-                Text(shortPrompt(cat))
-                    .font(Theme.font(13))
-                    .foregroundStyle(Theme.ink.opacity(0.55))
-                    .lineLimit(2)
-            }
-            .padding(16)
-            Spacer()
-            VStack(alignment: .trailing, spacing: 8) {
-                Image(systemName: cat.systemImageName)
-                    .font(Theme.font(39, .regular))
-                    .foregroundStyle(.black.opacity(0.12))
-                ZStack {
-                    Circle().fill(.white.opacity(0.65)).frame(width: 30, height: 30)
-                    Image(systemName: "arrow.right")
-                        .font(Theme.font(12, .regular))
-                        .foregroundStyle(Theme.ink.opacity(0.6))
+                    Image(systemName: "checkmark")
+                        .font(Theme.font(13, .semibold))
+                        .foregroundStyle(Theme.textSecondary)
                 }
             }
-            .padding(.trailing, 16).padding(.vertical, 16)
-        }
-        .frame(height: 140)
-        .background(cat.color)
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-    }
 
-    private func localCardSmall(_ cat: CategoryId) -> some View {
-        ZStack(alignment: .bottomLeading) {
-            RoundedRectangle(cornerRadius: 22, style: .continuous).fill(cat.color)
-            Image(systemName: cat.systemImageName)
-                .font(Theme.font(41, .regular))
-                .foregroundStyle(.black.opacity(0.10))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                .padding(10)
-                .allowsHitTesting(false)
-            Text(cat.displayName)
-                .font(Theme.font(15))
-                .foregroundStyle(Theme.ink)
+            Spacer(minLength: 10)
+
+            Text(categoryId.displayName)
+                .font(.system(size: large ? 20 : 17, weight: .light))
+                .foregroundStyle(Theme.textPrimary)
+                .opacity(done ? 0.5 : 1)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(12)
         }
-        .frame(height: 114)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(height: large ? 120 : 96)
+        .background(categoryId.color.opacity(0.4))
+        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 
     private var emptyQuestState: some View {

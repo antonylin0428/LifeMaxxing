@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { computeRank } = require('../../layers/shared/nodejs/node_modules/lifemaxxing-shared/rankLadder');
 
-test('starting user is Low Tier Normie 1', () => {
+test('starting user is Chud 1 (key LOW_TIER_NORMIE_1)', () => {
   const rank = computeRank({ totalXP: 0, activeDaysLast30: 0, activeDaysLast60: 0, categoryStreakDays: [], eliteWeeksCount: 0 });
   assert.equal(rank.key, 'LOW_TIER_NORMIE_1');
 });

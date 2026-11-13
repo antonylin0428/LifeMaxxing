@@ -22,6 +22,9 @@ struct CommunityGoal: Codable, Identifiable, Hashable {
     let icon: String
     let trackingType: TrackingType
     let order: Int
+    /// Community XP a member earns each time they complete this goal,
+    /// assigned by the creator (default 10).
+    let xpValue: Int
     /// Numeric goals only.
     let targetValue: Double?
     let unit: String?
@@ -106,6 +109,7 @@ struct CommunityGoalDraft: Identifiable, Equatable {
     var icon: String
     var trackingType: CommunityGoal.TrackingType
     var order: Int
+    var xpValue: String
     var targetValue: String
     var unit: String
     var direction: CommunityGoal.Direction
@@ -117,6 +121,7 @@ struct CommunityGoalDraft: Identifiable, Equatable {
         icon = goal.icon
         trackingType = goal.trackingType
         order = goal.order
+        xpValue = String(goal.xpValue)
         targetValue = goal.targetValue.map { String(format: $0.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%g", $0) } ?? ""
         unit = goal.unit ?? ""
         direction = goal.direction ?? .atLeast
@@ -129,6 +134,7 @@ struct CommunityGoalDraft: Identifiable, Equatable {
         icon = "star.fill"
         trackingType = .photo
         order = 0
+        xpValue = "10"
         targetValue = ""
         unit = ""
         direction = .atLeast
@@ -143,6 +149,7 @@ struct UpdateCommunityGoalsRequest: Encodable {
         let icon: String
         let trackingType: String
         let order: Int
+        let xpValue: Int
         let targetValue: Double?
         let unit: String?
         let direction: String?

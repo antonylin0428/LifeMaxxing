@@ -34,7 +34,7 @@ struct LeaderboardView: View {
                         sectionHeader("Community Feed")
                         communityFeed
                             .padding(.horizontal, 20)
-                            .padding(.bottom, 36)
+                            .padding(.bottom, 36 + Theme.tabBarClearance)
                     }
                     .padding(.top, 8)
                 }

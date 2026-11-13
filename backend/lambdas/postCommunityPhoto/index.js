@@ -33,8 +33,10 @@ exports.handler = async (event) => {
   if (!membership) return http.forbidden('You are not a member of this community');
 
   const date = todayString(user?.timezone);
-  // TTL: 30 days from now (auto-purge old feed posts)
-  const ttl = Math.floor(Date.now() / 1000) + 30 * 24 * 60 * 60;
+  // TTL: 1 day from now. Matches the S3 lifecycle rule that deletes the
+  // actual photo under community-feed/ after a day - once the photo's gone
+  // there's no reason to keep this pointer to it around either.
+  const ttl = Math.floor(Date.now() / 1000) + 24 * 60 * 60;
 
   // PutItem replaces any existing entry for this user today (retake semantics)
   await ddb.send(new PutCommand({

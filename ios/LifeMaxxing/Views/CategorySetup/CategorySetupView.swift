@@ -45,7 +45,8 @@ struct CategorySetupView: View {
                     }
                 }
                 .padding(.horizontal, 20)
-                .padding(.vertical, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 16 + Theme.tabBarClearance)
             }
         }
         .navigationTitle("Categories")

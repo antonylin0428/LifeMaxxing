@@ -1,7 +1,7 @@
 'use strict';
 
 const { QueryCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
-const { getUserSub, http, dynamo, isValidTimezone } = require('lifemaxxing-shared');
+const { getUserSub, http, dynamo, isValidTimezone, isValidCategory } = require('lifemaxxing-shared');
 
 const { ddb, TableNames } = dynamo;
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,20}$/;
@@ -21,14 +21,17 @@ exports.handler = async (event) => {
     return http.badRequest('Invalid JSON');
   }
 
-  const { username, avatarKey, timezone } = body;
-  if (username === undefined && avatarKey === undefined && timezone === undefined) {
-    return http.badRequest('Provide at least one of: username, avatarKey, timezone');
+  const { username, avatarKey, timezone, primaryFocus, onboardingComplete } = body;
+  if (username === undefined && avatarKey === undefined && timezone === undefined
+      && primaryFocus === undefined && onboardingComplete === undefined) {
+    return http.badRequest('Provide at least one of: username, avatarKey, timezone, primaryFocus, onboardingComplete');
   }
 
+  const nowIso = new Date().toISOString();
   const setExprs = ['#ua = :ua'];
+  const removeExprs = [];
   const names = { '#ua': 'updatedAt' };
-  const vals = { ':ua': new Date().toISOString() };
+  const vals = { ':ua': nowIso };
 
   if (username !== undefined) {
     if (!USERNAME_RE.test(username)) {
@@ -65,10 +68,41 @@ exports.handler = async (event) => {
     vals[':tz'] = timezone;
   }
 
+  // Onboarding "starting focus" preference. Purely a personalization hint for
+  // which category to surface first - it does NOT enable/disable categories
+  // (that stays with PUT /me/categories/{id}) and touches no XP/streak/rank
+  // field. null clears it, which is also the legacy state for accounts that
+  // onboarded before this field existed.
+  if (primaryFocus !== undefined) {
+    if (primaryFocus === null) {
+      removeExprs.push('primaryFocus');
+    } else if (typeof primaryFocus !== 'string' || !isValidCategory(primaryFocus)) {
+      return http.badRequest('primaryFocus must be a known categoryId, or null to clear it');
+    } else {
+      setExprs.push('primaryFocus = :pf');
+      vals[':pf'] = primaryFocus;
+    }
+  }
+
+  // Server-authoritative "this account finished setup" marker. The client
+  // sends a boolean intent only - the timestamp is stamped here, and
+  // if_not_exists keeps the original completion time if it's sent twice.
+  if (onboardingComplete !== undefined) {
+    if (onboardingComplete !== true) {
+      return http.badRequest('onboardingComplete may only be set to true');
+    }
+    setExprs.push('onboardingCompletedAt = if_not_exists(onboardingCompletedAt, :now)');
+    vals[':now'] = nowIso;
+  }
+
+  const updateExpression = removeExprs.length > 0
+    ? `SET ${setExprs.join(', ')} REMOVE ${removeExprs.join(', ')}`
+    : `SET ${setExprs.join(', ')}`;
+
   await ddb.send(new UpdateCommand({
     TableName: TableNames.USERS,
     Key: { PK: `USER#${userSub}`, SK: 'PROFILE' },
-    UpdateExpression: `SET ${setExprs.join(', ')}`,
+    UpdateExpression: updateExpression,
     ExpressionAttributeNames: names,
     ExpressionAttributeValues: vals,
   }));

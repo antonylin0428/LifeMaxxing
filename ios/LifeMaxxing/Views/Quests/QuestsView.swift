@@ -45,7 +45,8 @@ struct QuestsView: View {
                         }
                     }
                     .padding(.horizontal, 20)
-                    .padding(.vertical, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 16 + Theme.tabBarClearance)
                 }
             }
             .refreshable { await viewModel.load() }
@@ -130,7 +131,7 @@ struct QuestsView: View {
                         .font(Theme.font(14))
                         .foregroundStyle(Theme.textPrimary)
                     Spacer()
-                    NavigationLink("See All", value: ShowMyCommunityList())
+                    NavigationLink("Join Now", value: ShowMyCommunityList())
                         .font(Theme.font(12, .regular))
                         .foregroundStyle(Theme.textSecondary)
                 }

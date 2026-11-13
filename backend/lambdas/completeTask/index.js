@@ -1,6 +1,6 @@
 'use strict';
 
-const { GetCommand, TransactWriteCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
+const { GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
 const { randomUUID } = require('node:crypto');
 const {
   getUserSub,
@@ -125,6 +125,11 @@ exports.handler = async (event) => {
     durationSeconds: durationSeconds ?? undefined,
   });
 
+  // First completion of ANY category today (used both to reset the daily XP
+  // cap counter above and to drive the Century Club all-time active-days count).
+  const isFirstActivityToday = user.totalXPTodayDate !== serverDate;
+  const newActiveDaysAllTime = (user.activeDaysAllTime || 0) + (isFirstActivityToday ? 1 : 0);
+
   const newTotalXP = user.totalXP + xp.finalXPAwarded;
   const newRank = computeRank({
     totalXP: newTotalXP,
@@ -192,7 +197,8 @@ exports.handler = async (event) => {
           Update: {
             TableName: TableNames.USERS,
             Key: { PK: `USER#${userSub}`, SK: 'PROFILE' },
-            UpdateExpression: 'SET totalXP = :newTotalXP, totalXPToday = :newTotalXPToday, totalXPTodayDate = :serverDate, #rank = :rankLabel, rankIndex = :rankIndex, updatedAt = :nowIso',
+            UpdateExpression: 'SET totalXP = :newTotalXP, totalXPToday = :newTotalXPToday, totalXPTodayDate = :serverDate, #rank = :rankLabel, rankIndex = :rankIndex, updatedAt = :nowIso'
+              + (isFirstActivityToday ? ' ADD activeDaysAllTime :oneDay' : ''),
             ExpressionAttributeNames: { '#rank': 'rank' },
             ExpressionAttributeValues: {
               ':newTotalXP': newTotalXP,
@@ -201,6 +207,7 @@ exports.handler = async (event) => {
               ':rankLabel': newRank.key,
               ':rankIndex': newRank.rankIndex,
               ':nowIso': nowIso,
+              ...(isFirstActivityToday ? { ':oneDay': 1 } : {}),
             },
           },
         },
@@ -215,11 +222,11 @@ exports.handler = async (event) => {
   }
 
   // Achievement checks (non-blocking — XP was already committed).
-  const newlyUnlocked = computeNewAchievements({
+  const newlyUnlocked = await computeNewAchievements({
+    userSub,
     categoryId,
-    isFirstCompletion: !categoryStats.lastCompletedDate,
     newStreak,
-    newTotalXP,
+    newActiveDaysAllTime,
     existingAchievements: Array.from(user.achievements || []),
   });
 
@@ -250,15 +257,45 @@ exports.handler = async (event) => {
   });
 };
 
-function computeNewAchievements({ categoryId, isFirstCompletion, newStreak, newTotalXP, existingAchievements }) {
+const TRIPLE_THREAT_STREAK_DAYS = 14; // 2 weeks
+const TRIPLE_THREAT_CATEGORY_COUNT = 3;
+const CENTURY_CLUB_ACTIVE_DAYS = 100;
+
+async function computeNewAchievements({ userSub, categoryId, newStreak, newActiveDaysAllTime, existingAchievements }) {
   const has = (id) => existingAchievements.includes(id);
   const earned = [];
 
-  if (isFirstCompletion && categoryId === 'FITNESS' && !has('first-workout')) earned.push('first-workout');
-  if (isFirstCompletion && categoryId === 'FOCUS'   && !has('scholar'))        earned.push('scholar');
+  // Deliberately NOT gated on "is this literally the first-ever FITNESS
+  // completion" (categoryStats.lastCompletedDate being null before this
+  // transaction) - that condition can only ever be true once per account,
+  // for good. Any account whose first-ever Fitness completion happened
+  // before this achievement existed (or before it was granted correctly)
+  // would otherwise be permanently locked out of it, since CategoryStats'
+  // lastCompletedDate never resets back to null. Granting it to anyone who
+  // completes FITNESS and doesn't have it yet self-heals that case on their
+  // very next workout, with identical behavior for genuinely new accounts
+  // (their real first completion is also the first time `!has(...)` is true).
+  if (categoryId === 'FITNESS' && !has('first-workout')) earned.push('first-workout');
   if (newStreak >= 7  && !has('streak-7'))    earned.push('streak-7');
   if (newStreak >= 30 && !has('iron-will'))   earned.push('iron-will');
-  if (newTotalXP >= 100 && !has('centurion')) earned.push('centurion');
+
+  // Triple Threat: 3 categories each holding a >=14-day streak at the same time.
+  // The CATEGORY_STATS row for `categoryId` was already updated to `newStreak`
+  // by the transaction above, so a plain query reflects the current snapshot.
+  if (newStreak >= TRIPLE_THREAT_STREAK_DAYS && !has('triple-threat')) {
+    const { Items: allCategoryStats = [] } = await ddb.send(new QueryCommand({
+      TableName: TableNames.CATEGORY_STATS,
+      KeyConditionExpression: 'PK = :pk',
+      ExpressionAttributeValues: { ':pk': `USER#${userSub}` },
+    }));
+    const qualifyingCategories = allCategoryStats.filter(
+      (stat) => (stat.currentStreak || 0) >= TRIPLE_THREAT_STREAK_DAYS
+    ).length;
+    if (qualifyingCategories >= TRIPLE_THREAT_CATEGORY_COUNT) earned.push('triple-threat');
+  }
+
+  // Century Club: at least one goal completed on 100 distinct days since joining.
+  if (newActiveDaysAllTime >= CENTURY_CLUB_ACTIVE_DAYS && !has('century-club')) earned.push('century-club');
 
   return earned;
 }

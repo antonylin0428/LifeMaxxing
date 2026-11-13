@@ -2,31 +2,28 @@
 
 // Apple App Store Server Notifications v2 webhook.
 // Apple POSTs a signed JWS (JSON Web Signature) payload when a purchase event
-// occurs. We decode it, verify the bundle ID and product, deduplicate via
-// PurchaseEventsTable, and set hasCommunityAccess=true on the matching user.
-//
-// Apple's JWS format: header.payload.signature (base64url-encoded).
-// We trust Apple's signature (verified client-side by StoreKit 2) but we
-// validate the bundle ID and product ID server-side to prevent spoofing.
-// For production hardening, also verify the x5c certificate chain against
-// Apple's root CA.
+// occurs. We cryptographically verify BOTH the outer notification envelope
+// and the nested transaction info against Apple's root CA (SignedDataVerifier,
+// from Apple's own app-store-server-library), then grant one community-
+// creation credit. This is the async backup path to verifyApplePurchase -
+// same consumable-credit model.
 
-const { GetCommand, PutCommand, UpdateCommand, QueryCommand } = require('@aws-sdk/lib-dynamodb');
+const fs = require('fs');
+const path = require('path');
+const { GetCommand, PutCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
+const { SignedDataVerifier, Environment, VerificationException } = require('@apple/app-store-server-library');
 const { dynamo, http } = require('lifemaxxing-shared');
 
 const { ddb, TableNames } = dynamo;
 
-const COMMUNITY_PRODUCT_ID = 'com.lifemaxxing.app.community_creation';
-const BUNDLE_ID = process.env.APPLE_BUNDLE_ID || 'com.lifemaxxing.app';
+const COMMUNITY_PRODUCT_ID = 'com.lifemaxxing.app.community_creation_credit';
+const BUNDLE_ID = process.env.APPLE_BUNDLE_ID || 'com.antonylin.lifemaxxing';
+const APP_APPLE_ID = process.env.APPLE_APP_ID ? Number(process.env.APPLE_APP_ID) : undefined;
+const ENVIRONMENT = process.env.APPLE_ENVIRONMENT === 'Sandbox' ? Environment.SANDBOX : Environment.PRODUCTION;
 const NINETY_DAYS_S = 90 * 24 * 60 * 60;
 
-function decodeJWSPayload(jws) {
-  const parts = jws.split('.');
-  if (parts.length !== 3) throw new Error('Invalid JWS format');
-  const payload = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-  const padded = payload + '='.repeat((4 - (payload.length % 4)) % 4);
-  return JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
-}
+const appleRootCA = fs.readFileSync(path.join(__dirname, 'AppleRootCA-G3.cer'));
+const verifier = new SignedDataVerifier([appleRootCA], true, ENVIRONMENT, BUNDLE_ID, APP_APPLE_ID);
 
 async function findUserByTransactionSub(transactionSub) {
   // The App Store Server Notifications payload contains the original appAccountToken
@@ -62,8 +59,8 @@ async function deduplicateAndGrant(transactionId, userSub) {
   await ddb.send(new UpdateCommand({
     TableName: TableNames.USERS,
     Key: { PK: `USER#${userSub}`, SK: 'PROFILE' },
-    UpdateExpression: 'SET hasCommunityAccess = :t',
-    ExpressionAttributeValues: { ':t': true },
+    UpdateExpression: 'SET hasCommunityAccess = :t ADD communityCreateCredits :one',
+    ExpressionAttributeValues: { ':t': true, ':one': 1 },
   }));
 
   return { alreadyProcessed: false };
@@ -85,29 +82,36 @@ exports.handler = async (event) => {
 
   let outerPayload;
   try {
-    outerPayload = decodeJWSPayload(signedPayload);
-  } catch {
-    return http.badRequest('Invalid JWS payload');
-  }
-
-  // Validate bundle ID
-  if (outerPayload.bundleId !== BUNDLE_ID) {
-    console.warn(JSON.stringify({ msg: 'bundle ID mismatch', bundleId: outerPayload.bundleId }));
-    return { statusCode: 200, body: '{}' }; // return 200 to stop Apple retrying
+    outerPayload = await verifier.verifyAndDecodeNotification(signedPayload);
+  } catch (err) {
+    if (err instanceof VerificationException) {
+      console.warn(JSON.stringify({ msg: 'notification verification failed', status: err.status }));
+      return { statusCode: 200, body: '{}' }; // return 200 to stop Apple retrying a payload that'll never verify
+    }
+    throw err;
   }
 
   const { notificationType, data } = outerPayload;
 
-  // We only care about completed one-time purchases
-  if (notificationType !== 'ONE_TIME_CHARGE' && notificationType !== 'DID_RENEW') {
+  // We only care about completed one-time purchases (this product is a
+  // consumable, never a subscription, so there's no renewal event to handle).
+  if (notificationType !== 'ONE_TIME_CHARGE') {
     return { statusCode: 200, body: JSON.stringify({ received: true }) };
+  }
+
+  if (!data?.signedTransactionInfo) {
+    return http.badRequest('Missing signedTransactionInfo in notification data');
   }
 
   let txPayload;
   try {
-    txPayload = decodeJWSPayload(data.signedTransactionInfo);
-  } catch {
-    return http.badRequest('Invalid transaction JWS');
+    txPayload = await verifier.verifyAndDecodeTransaction(data.signedTransactionInfo);
+  } catch (err) {
+    if (err instanceof VerificationException) {
+      console.warn(JSON.stringify({ msg: 'transaction verification failed', status: err.status }));
+      return { statusCode: 200, body: '{}' };
+    }
+    throw err;
   }
 
   const { productId, transactionId, appAccountToken } = txPayload;

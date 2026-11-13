@@ -2,27 +2,33 @@
 
 // Called by iOS immediately after a successful StoreKit 2 purchase.
 // The iOS app passes the signed JWS transaction string from StoreKit.
-// We decode and record it, then set hasCommunityAccess=true on the user.
+// We cryptographically verify it against Apple's root CA (SignedDataVerifier,
+// from Apple's own app-store-server-library - NOT just decoding the payload
+// and trusting it, which is spoofable) then grant one community-creation
+// credit. This is a CONSUMABLE purchase: a user can buy multiple credits,
+// one community per credit.
 //
 // This is the primary grant path (synchronous, user is waiting). The Apple
 // webhook (appleWebhook Lambda) is the async backup for edge cases (app
 // crash, network failure after purchase).
 
+const fs = require('fs');
+const path = require('path');
 const { GetCommand, PutCommand, UpdateCommand } = require('@aws-sdk/lib-dynamodb');
+const { SignedDataVerifier, Environment, VerificationException } = require('@apple/app-store-server-library');
 const { getUserSub, http, dynamo } = require('lifemaxxing-shared');
 
 const { ddb, TableNames } = dynamo;
 
-const COMMUNITY_PRODUCT_ID = 'com.lifemaxxing.app.community_creation';
+const COMMUNITY_PRODUCT_ID = 'com.lifemaxxing.app.community_creation_credit';
 const NINETY_DAYS_S = 90 * 24 * 60 * 60;
 
-function decodeJWSPayload(jws) {
-  const parts = jws.split('.');
-  if (parts.length !== 3) throw new Error('Invalid JWS format');
-  const payload = parts[1].replace(/-/g, '+').replace(/_/g, '/');
-  const padded = payload + '='.repeat((4 - (payload.length % 4)) % 4);
-  return JSON.parse(Buffer.from(padded, 'base64').toString('utf8'));
-}
+const BUNDLE_ID = process.env.APPLE_BUNDLE_ID || 'com.antonylin.lifemaxxing';
+const APP_APPLE_ID = process.env.APPLE_APP_ID ? Number(process.env.APPLE_APP_ID) : undefined;
+const ENVIRONMENT = process.env.APPLE_ENVIRONMENT === 'Sandbox' ? Environment.SANDBOX : Environment.PRODUCTION;
+
+const appleRootCA = fs.readFileSync(path.join(__dirname, 'AppleRootCA-G3.cer'));
+const verifier = new SignedDataVerifier([appleRootCA], true, ENVIRONMENT, BUNDLE_ID, APP_APPLE_ID);
 
 exports.handler = async (event) => {
   let userSub;
@@ -46,16 +52,17 @@ exports.handler = async (event) => {
 
   let txPayload;
   try {
-    txPayload = decodeJWSPayload(signedTransactionInfo);
-  } catch {
-    return http.badRequest('Invalid signed transaction JWS');
+    txPayload = await verifier.verifyAndDecodeTransaction(signedTransactionInfo);
+  } catch (err) {
+    if (err instanceof VerificationException) {
+      console.warn(JSON.stringify({ msg: 'transaction verification failed', status: err.status }));
+      return http.badRequest('Could not verify purchase with Apple');
+    }
+    throw err;
   }
 
-  const { productId, transactionId, bundleId } = txPayload;
+  const { productId, transactionId } = txPayload;
 
-  if (bundleId !== (process.env.APPLE_BUNDLE_ID || 'com.lifemaxxing.app')) {
-    return http.badRequest('Bundle ID mismatch');
-  }
   if (productId !== COMMUNITY_PRODUCT_ID) {
     return http.badRequest('Unexpected productId: ' + productId);
   }
@@ -83,16 +90,21 @@ exports.handler = async (event) => {
   } catch (err) {
     if (err.name !== 'ConditionalCheckFailedException') throw err;
     // Already processed — still return success so the app can proceed
-    return http.ok({ hasCommunityAccess: true });
+    const { Item: current } = await ddb.send(new GetCommand({
+      TableName: TableNames.USERS,
+      Key: { PK: `USER#${userSub}`, SK: 'PROFILE' },
+    }));
+    return http.ok({ communityCreateCredits: current?.communityCreateCredits ?? 0 });
   }
 
-  await ddb.send(new UpdateCommand({
+  const { Attributes } = await ddb.send(new UpdateCommand({
     TableName: TableNames.USERS,
     Key: { PK: `USER#${userSub}`, SK: 'PROFILE' },
-    UpdateExpression: 'SET hasCommunityAccess = :t',
-    ExpressionAttributeValues: { ':t': true },
+    UpdateExpression: 'SET hasCommunityAccess = :t ADD communityCreateCredits :one',
+    ExpressionAttributeValues: { ':t': true, ':one': 1 },
+    ReturnValues: 'UPDATED_NEW',
   }));
 
   console.log(JSON.stringify({ msg: 'purchase verified', userSub, transactionId, productId }));
-  return http.ok({ hasCommunityAccess: true });
+  return http.ok({ communityCreateCredits: Attributes?.communityCreateCredits ?? 1 });
 };

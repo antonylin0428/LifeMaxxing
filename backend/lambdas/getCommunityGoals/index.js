@@ -65,13 +65,21 @@ exports.handler = async (event) => {
       goalId: g.goalId,
       name: g.name,
       description: g.description ?? null,
-      emoji: g.emoji ?? '⭐',
+      icon: g.icon ?? 'star.fill',
       trackingType: g.trackingType,
       order: g.order ?? 0,
+      xpValue: g.xpValue ?? 10,
+      ...(g.trackingType === 'numeric' ? {
+        targetValue: g.targetValue,
+        unit: g.unit,
+        direction: g.direction ?? 'at_least',
+      } : {}),
       myCompletion: completionMap[g.goalId]
         ? {
             text: completionMap[g.goalId].text ?? null,
             hasPhoto: !!completionMap[g.goalId].photoS3Key,
+            numericValue: completionMap[g.goalId].numericValue ?? null,
+            metTarget: completionMap[g.goalId].metTarget ?? null,
             completedAt: completionMap[g.goalId].completedAt,
           }
         : null,

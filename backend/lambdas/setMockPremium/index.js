@@ -1,10 +1,12 @@
 'use strict';
 
-// TESTING-ONLY: lets a signed-in user flip their own mock premium flag with
-// no payment behind it. This stands in for a real entitlement source (App
-// Store Server Notifications / RevenueCat / Stripe webhook) - when real
-// payments are added, this route should be removed and isPremium should
-// only ever be set by that webhook, never by the client.
+// TESTING-ONLY: lets a signed-in user grant themselves a mock
+// community-creation credit with no payment behind it. This stands in for
+// the real entitlement source (verifyApplePurchase/appleWebhook) - when
+// real payments are live, DISABLE THIS by removing the ENVIRONMENT=dev
+// variable from this function (see template.yaml), or delete the route
+// entirely. As long as that variable is set, any signed-in user can call
+// this to bypass the paywall - it is a standing backdoor until removed.
 
 const { UpdateCommand } = require('@aws-sdk/lib-dynamodb');
 const { getUserSub, http, dynamo } = require('lifemaxxing-shared');
@@ -31,12 +33,22 @@ exports.handler = async (event) => {
     return http.badRequest('hasCommunityAccess (boolean) is required');
   }
 
-  await ddb.send(new UpdateCommand({
+  const { Attributes } = await ddb.send(new UpdateCommand({
     TableName: TableNames.USERS,
     Key: { PK: `USER#${userSub}`, SK: 'PROFILE' },
-    UpdateExpression: 'SET hasCommunityAccess = :v',
-    ExpressionAttributeValues: { ':v': body.hasCommunityAccess },
+    // Each "true" tap grants one more mock credit - lets testing create
+    // more than one community without calling this repeatedly via curl.
+    UpdateExpression: body.hasCommunityAccess
+      ? 'SET hasCommunityAccess = :v ADD communityCreateCredits :one'
+      : 'SET hasCommunityAccess = :v',
+    ExpressionAttributeValues: body.hasCommunityAccess
+      ? { ':v': true, ':one': 1 }
+      : { ':v': false },
+    ReturnValues: 'UPDATED_NEW',
   }));
 
-  return http.ok({ hasCommunityAccess: body.hasCommunityAccess });
+  return http.ok({
+    hasCommunityAccess: body.hasCommunityAccess,
+    communityCreateCredits: Attributes?.communityCreateCredits ?? 0,
+  });
 };

@@ -16,6 +16,11 @@ struct UpdateProfileRequest: Encodable {
     let username: String?
     let avatarKey: String?
     let timezone: String?
+    /// Onboarding starting-focus preference. Absent = leave unchanged.
+    let primaryFocus: String?
+    /// Boolean intent only - the server stamps the actual completion
+    /// timestamp, so the client can never forge or backdate it.
+    let onboardingComplete: Bool?
 }
 
 struct AvatarUploadUrlResponse: Decodable {
@@ -44,8 +49,22 @@ struct ProfileAPI {
         )
     }
 
-    func updateProfile(username: String? = nil, avatarKey: String? = nil, timezone: String? = nil) async throws {
-        let body = UpdateProfileRequest(username: username, avatarKey: avatarKey, timezone: timezone)
+    /// nil for any field means "leave unchanged" - Codable omits nil optionals,
+    /// so an absent key never clears server state.
+    func updateProfile(
+        username: String? = nil,
+        avatarKey: String? = nil,
+        timezone: String? = nil,
+        primaryFocus: CategoryId? = nil,
+        onboardingComplete: Bool? = nil
+    ) async throws {
+        let body = UpdateProfileRequest(
+            username: username,
+            avatarKey: avatarKey,
+            timezone: timezone,
+            primaryFocus: primaryFocus?.rawValue,
+            onboardingComplete: onboardingComplete
+        )
         let _: EmptyResponse = try await APIClient.shared.request(path: "/me/profile", method: .put, body: body)
     }
 

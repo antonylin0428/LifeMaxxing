@@ -28,7 +28,8 @@ struct ProfileView: View {
                         }
                     }
                     .padding(.horizontal, 20)
-                    .padding(.vertical, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 16 + Theme.tabBarClearance)
                 }
             }
             .refreshable { await viewModel.load() }

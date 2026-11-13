@@ -18,9 +18,9 @@ enum Rank: String, Codable, CaseIterable {
 
     var displayName: String {
         switch self {
-        case .lowTierNormie1: return "Low Tier Normie 1"
-        case .lowTierNormie2: return "Low Tier Normie 2"
-        case .lowTierNormie3: return "Low Tier Normie 3"
+        case .lowTierNormie1: return "Chud 1"
+        case .lowTierNormie2: return "Chud 2"
+        case .lowTierNormie3: return "Chud 3"
         case .midTierNormie1: return "Mid Tier Normie 1"
         case .midTierNormie2: return "Mid Tier Normie 2"
         case .midTierNormie3: return "Mid Tier Normie 3"

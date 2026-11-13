@@ -112,6 +112,7 @@ struct CommunityDetailView: View {
                 }
             }
             .padding(20)
+            .padding(.bottom, Theme.tabBarClearance)
         }
     }
 
@@ -378,9 +379,9 @@ struct CommunityDetailView: View {
 
     private func goalSubtitle(_ goal: CommunityGoal) -> String {
         if let desc = goal.description, !desc.isEmpty {
-            return "\(goal.trackingType.displayName) · \(desc)"
+            return "\(goal.trackingType.displayName) · \(desc) · +\(goal.xpValue) XP"
         }
-        return goal.trackingType.displayName
+        return "\(goal.trackingType.displayName) · +\(goal.xpValue) XP"
     }
 
     // MARK: - Leaderboard

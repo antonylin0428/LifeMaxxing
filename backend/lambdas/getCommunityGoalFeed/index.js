@@ -38,8 +38,18 @@ exports.handler = async (event) => {
     },
   }));
 
+  // Defense in depth: the BETWEEN query above embeds goalId in its bounds,
+  // but the sort key orders DATE# before GOAL#, so whenever an item's own
+  // date differs from netStart/netEnd (true for virtually every real item,
+  // since both are deliberately 1-2 days away from "today" as a timezone
+  // safety buffer), the date digits alone decide the lexicographic
+  // comparison and the GOAL# segment is never actually compared - the query
+  // can return every goal's completions, not just this one. Filtering on
+  // the item's own goalId attribute here is what actually scopes the feed.
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  const items = (completionsRes.Items ?? []).filter(i => new Date(i.completedAt).getTime() >= cutoff);
+  const items = (completionsRes.Items ?? []).filter(
+    i => i.goalId === goalId && new Date(i.completedAt).getTime() >= cutoff
+  );
   if (items.length === 0) return http.ok([]);
 
   // BatchGet user profiles

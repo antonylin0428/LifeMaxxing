@@ -1,322 +1,261 @@
 import SwiftUI
 
+/// Post-auth personalization - the last thing between signing up and actually
+/// using the app, so it stays to a single screen with one button.
+///
+/// It replaced a three-step flow whose first step was a decorative intro and
+/// whose last step was a summary of what the user had just chosen; neither
+/// moved anyone closer to their first completed goal.
 struct OnboardingView: View {
     @Environment(AppState.self) private var appState
-    @State private var step: Int = 0
-    @State private var selectedOptional: Set<CategoryId> = []
-    @State private var isSaving = false
 
-    private let required = CategoryId.allCases.filter { !$0.isOptional }
+    @State private var enabledOptional: Set<CategoryId> = []
+    @State private var isLoading = true
+    @State private var isSaving = false
+    @State private var errorMessage: String?
+
+    private let core = CategoryId.allCases.filter { !$0.isOptional }
     private let optional = CategoryId.allCases.filter(\.isOptional)
 
-    private var allSelected: [CategoryId] {
-        required + optional.filter { selectedOptional.contains($0) }
-    }
+    private var primaryFocus: CategoryId? { appState.pendingPrimaryFocus }
 
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
 
-            if step == 0 {
-                welcomeStep
-                    .transition(.asymmetric(
-                        insertion: .opacity,
-                        removal: .move(edge: .leading).combined(with: .opacity)
-                    ))
-            } else if step == 1 {
-                categoryStep
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .trailing).combined(with: .opacity),
-                        removal: .move(edge: .leading).combined(with: .opacity)
-                    ))
-            } else {
-                completionStep
-                    .transition(.asymmetric(
-                        insertion: .move(edge: .trailing).combined(with: .opacity),
-                        removal: .opacity
-                    ))
-            }
-        }
-        .animation(.spring(response: 0.45, dampingFraction: 0.82), value: step)
-    }
+            VStack(spacing: 0) {
+                header
 
-    // MARK: - Step 0: Welcome
-
-    private var welcomeStep: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            // Decorative category grid
-            VStack(spacing: 12) {
-                HStack(spacing: 12) {
-                    welcomeChip(.fitness)
-                    welcomeChip(.screenDiscipline)
-                    welcomeChip(.focus)
-                }
-                HStack(spacing: 12) {
-                    welcomeChip(.personalGoals)
-                    welcomeChip(.reflection)
-                    welcomeChip(.spiritual)
-                }
-            }
-            .padding(.bottom, 44)
-
-            VStack(spacing: 10) {
-                Text("Welcome to")
-                    .font(Theme.font(21, .regular))
-                    .foregroundStyle(Theme.textSecondary)
-                Text("LifeMaxxing")
-                    .font(Theme.font(47))
-                    .foregroundStyle(Theme.ink)
-            }
-
-            Spacer().frame(height: 18)
-
-            Text("Build daily habits. Earn XP.\nLevel up your life.")
-                .font(Theme.font(17))
-                .foregroundStyle(Theme.textSecondary)
-                .multilineTextAlignment(.center)
-                .lineSpacing(4)
-
-            Spacer()
-
-            Button("Get Started") {
-                withAnimation { step = 1 }
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .padding(.horizontal, 32)
-
-            Button("Already have an account? Skip") {
-                appState.hasCompletedOnboarding = true
-            }
-            .font(Theme.font(15, .regular))
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.top, 16)
-            .padding(.bottom, 56)
-        }
-        .padding(.horizontal, 24)
-    }
-
-    private func welcomeChip(_ cat: CategoryId) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(cat.color)
-                .frame(width: 82, height: 82)
-                .shadow(color: cat.color.opacity(0.45), radius: 10, x: 0, y: 5)
-            Image(systemName: cat.systemImageName)
-                .font(Theme.font(31, .regular))
-                .foregroundStyle(Theme.ink.opacity(0.7))
-        }
-    }
-
-    // MARK: - Step 1: Category Selection
-
-    private var categoryStep: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Pick your goals")
-                    .font(Theme.font(35))
-                    .foregroundStyle(Theme.ink)
-                Text("Required categories are always on.\nTap any optional one to add it.")
-                    .font(Theme.font(15))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineSpacing(2)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.top, 72)
-            .padding(.bottom, 24)
-
-            ScrollView(showsIndicators: false) {
-                LazyVGrid(
-                    columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
-                    spacing: 12
-                ) {
-                    ForEach(CategoryId.allCases) { cat in
-                        categoryCard(cat)
-                            .onTapGesture {
-                                guard cat.isOptional else { return }
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) {
-                                    if selectedOptional.contains(cat) {
-                                        selectedOptional.remove(cat)
-                                    } else {
-                                        selectedOptional.insert(cat)
-                                    }
-                                }
+                if isLoading {
+                    Spacer()
+                    ProgressView().controlSize(.large).tint(Theme.accent)
+                    Spacer()
+                } else {
+                    ScrollView(showsIndicators: false) {
+                        VStack(spacing: 20) {
+                            if let primaryFocus {
+                                startingFocusSection(primaryFocus)
                             }
+                            coreSection
+                            optionalSection
+                            if let errorMessage {
+                                ErrorBanner(message: errorMessage)
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 16)
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
-            }
 
-            VStack(spacing: 10) {
-                Text("\(allSelected.count) of \(CategoryId.allCases.count) categories selected")
-                    .font(Theme.font(14, .regular))
-                    .foregroundStyle(Theme.textSecondary)
-
-                Button("Continue") {
-                    withAnimation { step = 2 }
-                }
-                .buttonStyle(PrimaryButtonStyle())
-                .padding(.horizontal, 32)
+                continueButton
             }
-            .padding(.bottom, 48)
+        }
+        .task {
+            Analytics.shared.log(.onboardingPreferencesViewed)
+            await preloadCurrentSettings()
         }
     }
 
-    private func categoryCard(_ cat: CategoryId) -> some View {
-        let isRequired = !cat.isOptional
-        let isSelected = isRequired || selectedOptional.contains(cat)
+    // MARK: - Sections
 
-        return ZStack(alignment: .topTrailing) {
-            ZStack(alignment: .bottomLeading) {
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(isSelected ? cat.color : cat.color.opacity(0.22))
-
-                Image(systemName: cat.systemImageName)
-                    .font(Theme.font(59))
-                    .foregroundStyle(.black.opacity(0.07))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .padding(8)
-                    .allowsHitTesting(false)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(cat.displayName)
-                        .font(Theme.font(18))
-                        .foregroundStyle(Theme.ink)
-                        .lineLimit(2)
-                    Text(isRequired ? "Required" : "Optional")
-                        .font(Theme.font(12, .regular))
-                        .foregroundStyle(Theme.ink.opacity(0.45))
-                }
-                .padding(14)
-            }
-            .frame(height: 140)
-
-            // Selection badge
-            Group {
-                if isRequired {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(Theme.font(23))
-                        .foregroundStyle(Theme.accentGreen)
-                        .background(Circle().fill(.white).padding(4))
-                } else if isSelected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(Theme.font(23))
-                        .foregroundStyle(Theme.ink)
-                        .background(Circle().fill(.white).padding(4))
-                } else {
-                    Circle()
-                        .strokeBorder(Theme.ink.opacity(0.18), lineWidth: 1.5)
-                        .frame(width: 22, height: 22)
-                }
-            }
-            .padding(10)
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Set up your goals")
+                .font(Theme.font(29))
+                .foregroundStyle(Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("You can change any of this later in Settings.")
+                .font(Theme.font(16))
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
-        .scaleEffect(isSelected ? 1.0 : 0.96)
-        .animation(.spring(response: 0.25, dampingFraction: 0.7), value: isSelected)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 24)
+        .padding(.top, 24)
+        .padding(.bottom, 20)
     }
 
-    // MARK: - Step 2: Completion
-
-    private var completionStep: some View {
-        VStack(spacing: 0) {
-            Spacer()
-
-            ZStack {
-                Circle()
-                    .fill(Color(hex: "C2F542"))
-                    .frame(width: 104, height: 104)
-                    .shadow(color: Color(hex: "C2F542").opacity(0.45), radius: 24, x: 0, y: 10)
-                Image(systemName: "checkmark")
-                    .font(Theme.font(47))
-                    .foregroundStyle(Theme.ink)
+    private func startingFocusSection(_ category: CategoryId) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "Starting Focus")
+            HStack(spacing: 14) {
+                categoryIcon(category, isEnabled: true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(category.displayName)
+                        .font(Theme.font(16))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("We'll point you here first")
+                        .font(Theme.font(13))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                Spacer()
             }
+            .padding(14)
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .accessibilityElement(children: .combine)
+        }
+    }
 
-            Spacer().frame(height: 32)
-
-            VStack(spacing: 10) {
-                Text("You're all set!")
-                    .font(Theme.font(37))
-                    .foregroundStyle(Theme.ink)
-                Text("Your daily quests are ready:")
-                    .font(Theme.font(16))
-                    .foregroundStyle(Theme.textSecondary)
-            }
-
-            Spacer().frame(height: 28)
-
-            // Selected categories list (single column so long names never truncate)
-            VStack(spacing: 10) {
-                ForEach(allSelected) { cat in
-                    HStack(spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(cat.color)
-                                .frame(width: 34, height: 34)
-                            Image(systemName: cat.systemImageName)
-                                .font(Theme.font(15, .regular))
-                                .foregroundStyle(Theme.ink.opacity(0.7))
-                        }
-                        Text(cat.displayName)
-                            .font(Theme.font(16, .regular))
+    private var coreSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "Core Categories")
+            Text("Always on for everyone.")
+                .font(Theme.font(13))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: 8) {
+                ForEach(core) { category in
+                    // Rendered as a plain row, not a toggle: these can't be
+                    // turned off, so offering a control that does nothing
+                    // would be a lie.
+                    HStack(spacing: 14) {
+                        categoryIcon(category, isEnabled: true)
+                        Text(category.displayName)
+                            .font(Theme.font(16))
                             .foregroundStyle(Theme.textPrimary)
                         Spacer()
-                        Image(systemName: "checkmark")
-                            .font(Theme.font(13))
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(Theme.font(18, .regular))
                             .foregroundStyle(Theme.accentGreen)
+                            .accessibilityHidden(true)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
+                    .padding(14)
                     .background(Theme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .shadow(color: .black.opacity(0.04), radius: 6, x: 0, y: 2)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(category.displayName), always on")
                 }
             }
-            .padding(.horizontal, 28)
-
-            Spacer()
-
-            Button {
-                Task { await finish() }
-            } label: {
-                if isSaving {
-                    HStack(spacing: 5) {
-                        ForEach(0..<3, id: \.self) { _ in
-                            Circle().fill(Color.white.opacity(0.8)).frame(width: 6, height: 6)
-                        }
-                    }
-                } else {
-                    Text("Start Leveling Up")
-                }
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .disabled(isSaving)
-            .padding(.horizontal, 32)
-            .padding(.bottom, 56)
         }
     }
 
-    // MARK: - Finish
-
-    private func finish() async {
-        isSaving = true
-        let chosen = allSelected
-        // Update AppState directly (stored var, not recomputed from UserDefaults)
-        // so HomeView reflects the selection as soon as onboarding completes.
-        appState.localCategoryIds = chosen
-        UserDefaults.standard.set(chosen.map(\.rawValue), forKey: "selectedCategoryIds")
-        // Sync every optional category's enabled state so returning accounts
-        // don't inherit stale enabled=true entries from a previous session.
-        await withTaskGroup(of: Void.self) { group in
-            for cat in optional {
-                let isEnabled = selectedOptional.contains(cat)
-                group.addTask {
-                    try? await ProfileAPI.shared.setCategoryEnabled(cat, enabled: isEnabled)
+    private var optionalSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "Optional")
+            Text("Add these if you want them.")
+                .font(Theme.font(13))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(spacing: 8) {
+                ForEach(optional) { category in
+                    let isOn = enabledOptional.contains(category)
+                    Button {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) {
+                            if isOn { enabledOptional.remove(category) }
+                            else { enabledOptional.insert(category) }
+                        }
+                    } label: {
+                        HStack(spacing: 14) {
+                            categoryIcon(category, isEnabled: isOn)
+                            Text(category.displayName)
+                                .font(Theme.font(16))
+                                .foregroundStyle(Theme.textPrimary)
+                            Spacer()
+                            Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                                .font(Theme.font(18, .regular))
+                                .foregroundStyle(isOn ? Theme.accentGreen : Theme.textSecondary.opacity(0.5))
+                        }
+                        .padding(14)
+                        .background(Theme.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isSaving)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(category.displayName)
+                    .accessibilityValue(isOn ? "On" : "Off")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityHint("Double tap to turn \(isOn ? "off" : "on")")
                 }
             }
         }
+    }
+
+    private var continueButton: some View {
+        Button {
+            Task { await save() }
+        } label: {
+            if isSaving {
+                ProgressView().tint(.white)
+            } else {
+                Text("Continue")
+            }
+        }
+        .buttonStyle(PrimaryButtonStyle())
+        // Guards the double tap: a second save would re-PUT the same
+        // preferences and race the first one's completion stamp.
+        .disabled(isSaving || isLoading)
+        .padding(.horizontal, 32)
+        .padding(.bottom, 32)
+        .padding(.top, 8)
+    }
+
+    private func categoryIcon(_ category: CategoryId, isEnabled: Bool) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(isEnabled ? category.color.opacity(0.7) : Theme.surfaceSecondary)
+                .frame(width: 40, height: 40)
+            Image(systemName: category.systemImageName)
+                .font(Theme.font(18, .regular))
+                .foregroundStyle(isEnabled ? Theme.ink : Theme.textSecondary)
+        }
+        .accessibilityHidden(true)
+    }
+
+    // MARK: - Data
+
+    /// Seeds the toggles from whatever the server already has, so re-running
+    /// this screen (an interrupted signup, or a long-dormant account that
+    /// never finished setup) can't silently switch someone's categories off.
+    private func preloadCurrentSettings() async {
+        defer { isLoading = false }
+        guard let categories = try? await ProfileAPI.shared.getCategories() else { return }
+        enabledOptional = Set(
+            categories
+                .filter { $0.categoryId.isOptional && $0.enabled == true }
+                .map(\.categoryId)
+        )
+    }
+
+    private func save() async {
+        guard !isSaving else { return }
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+
+        let chosen = core + optional.filter { enabledOptional.contains($0) }
+
+        do {
+            // Optional categories first, then the completion stamp. If any of
+            // this fails the account is simply still "not set up" and the user
+            // lands back here with their choices intact - never half-done.
+            for category in optional {
+                try await ProfileAPI.shared.setCategoryEnabled(
+                    category,
+                    enabled: enabledOptional.contains(category)
+                )
+            }
+            try await ProfileAPI.shared.updateProfile(
+                primaryFocus: primaryFocus,
+                onboardingComplete: true
+            )
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        Analytics.shared.log(.onboardingPreferencesSaved(
+            primaryFocus: primaryFocus,
+            reflectionEnabled: enabledOptional.contains(.reflection),
+            spiritualJourneyEnabled: enabledOptional.contains(.spiritual)
+        ))
+
+        appState.localCategoryIds = chosen
+        UserDefaults.standard.set(chosen.map(\.rawValue), forKey: "selectedCategoryIds")
+        appState.pendingPrimaryFocus = nil
+        // Only now, with the server having accepted everything.
+        appState.onboardingServerStatus = .complete
         appState.hasCompletedOnboarding = true
     }
 }

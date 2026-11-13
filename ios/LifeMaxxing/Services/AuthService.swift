@@ -2,6 +2,7 @@ import Amplify
 import AWSCognitoAuthPlugin
 import AWSPluginsCore
 import Foundation
+import UIKit
 
 /// Wraps Amplify Auth so the rest of the app never touches Cognito SDK
 /// types directly. Amplify handles the SRP math for sign-in - do not
@@ -23,12 +24,35 @@ final class AuthService {
         // Built up with an explicit JSONValue annotation - inlining this as
         // one deeply-nested dictionary literal trips up Swift's type
         // checker (ambiguous JSONValue vs Any inference).
+        //
+        // "Auth" is a SIBLING of "CognitoUserPool" here, not nested inside
+        // it - confirmed directly against the AWSCognitoAuthPlugin source
+        // (ConfigurationHelper.parseUserPoolData reads user/pool fields from
+        // "CognitoUserPool.Default" but hosted-UI/OAuth fields from
+        // "Auth.Default.OAuth"). All five OAuth keys below are required:
+        // parseHostedConfiguration silently returns nil - not a crash, but
+        // signInWithWebUI then fails at runtime - if even one is missing.
         let cognitoPluginConfig: JSONValue = [
             "CognitoUserPool": [
                 "Default": [
                     "PoolId": JSONValue.string(Constants.cognitoUserPoolId),
                     "AppClientId": JSONValue.string(Constants.cognitoAppClientId),
                     "Region": JSONValue.string(Constants.cognitoRegion),
+                ],
+            ],
+            "Auth": [
+                "Default": [
+                    "OAuth": [
+                        "WebDomain": JSONValue.string(Constants.cognitoDomain),
+                        "AppClientId": JSONValue.string(Constants.cognitoAppClientId),
+                        "SignInRedirectURI": JSONValue.string(Constants.cognitoOAuthRedirectURI),
+                        "SignOutRedirectURI": JSONValue.string(Constants.cognitoOAuthRedirectURI),
+                        "Scopes": JSONValue.array([
+                            JSONValue.string("openid"),
+                            JSONValue.string("email"),
+                            JSONValue.string("profile"),
+                        ]),
+                    ],
                 ],
             ],
         ]
@@ -103,6 +127,54 @@ final class AuthService {
         }
     }
 
+    /// True while a Hosted UI sign-in sheet is already on screen. Guards
+    /// against a double tap opening two overlapping
+    /// ASWebAuthenticationSession instances - Amplify's own state machine
+    /// doesn't reject a concurrent call, it just races two browser sheets.
+    private var isHostedUISignInInFlight = false
+
+    func signInWithApple() async throws {
+        try await signInWithWebUI(for: .apple)
+    }
+
+    func signInWithGoogle() async throws {
+        try await signInWithWebUI(for: .google)
+    }
+
+    private func signInWithWebUI(for provider: AuthProvider) async throws {
+        guard !isHostedUISignInInFlight else { return }
+        isHostedUISignInInFlight = true
+        defer { isHostedUISignInInFlight = false }
+
+        guard let anchor = Self.currentPresentationAnchor() else {
+            throw AuthServiceError.message("Couldn't find a window to present sign-in from. Please try again.")
+        }
+
+        do {
+            let result = try await Amplify.Auth.signInWithWebUI(for: provider, presentationAnchor: anchor, options: nil)
+            guard result.isSignedIn else {
+                throw AuthServiceError.signInIncomplete
+            }
+        } catch let ownError as AuthServiceError {
+            throw ownError
+        } catch {
+            throw Self.mapCognitoError(error)
+        }
+    }
+
+    /// The key window of the active scene, required as the anchor
+    /// ASWebAuthenticationSession presents its sheet from. This app has no
+    /// UIKit app delegate/scene delegate of its own to hold a window
+    /// reference, so this looks it up fresh each call via the only
+    /// UIKit-level object SwiftUI guarantees exists: the connected scene.
+    @MainActor
+    private static func currentPresentationAnchor() -> AuthUIPresentationAnchor? {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+    }
+
     /// Translates Amplify's AuthError (which conforms to AmplifyError, NOT
     /// LocalizedError) into AuthServiceError which does conform to LocalizedError.
     /// Without this, error.localizedDescription produces "error code N" where N is
@@ -123,6 +195,11 @@ final class AuthService {
                     return AuthServiceError.usernameAlreadyExists
                 case .userNotConfirmed:
                     return AuthServiceError.userNotConfirmed
+                case .userCancelled:
+                    // Dismissed the Apple/Google sheet without completing it.
+                    // Not a failure - the UI should return to Welcome silently,
+                    // not show an error banner for something the user chose to do.
+                    return AuthServiceError.cancelled
                 case .userNotFound:
                     return AuthServiceError.message("No account found with that email.")
                 case .invalidPassword:
@@ -195,6 +272,9 @@ enum AuthServiceError: Error {
     case usernameAlreadyExists
     /// Signed in with an account that never finished email verification.
     case userNotConfirmed
+    /// The user dismissed the Apple/Google sign-in sheet without finishing.
+    /// Callers should treat this as a silent no-op, not an error to display.
+    case cancelled
     /// Generic message for errors where Amplify gives us a description string
     /// but no specific typed case — avoids leaking raw "error code N" to the UI.
     case message(String)
@@ -211,6 +291,8 @@ extension AuthServiceError: LocalizedError {
             return "You already started signing up with this email — resending your verification code."
         case .userNotConfirmed:
             return "This email hasn't been verified yet — resending your verification code."
+        case .cancelled:
+            return nil
         case .message(let text):
             return text
         }

@@ -58,7 +58,7 @@ struct CategoryDetailView: View {
                     ctaSection
                 }
             }
-            .padding(.bottom, 36)
+            .padding(.bottom, 36 + Theme.tabBarClearance)
         }
         .lmBackground()
         .navigationTitle(categoryId.displayName)
@@ -76,8 +76,22 @@ struct CategoryDetailView: View {
             }
         }
         .onAppear {
+            Analytics.shared.logOnce(.firstGoalStarted(categoryId: categoryId))
             guard categoryId == .focus else { return }
             focusTimer.tick()
+        }
+        // Every completion path (plain, focus session, workout photo, screen
+        // time) ends by assigning the server's response to `reward`, so this
+        // is the one place that sees a confirmed XP award without duplicating
+        // anything. Values come straight off the decoded response.
+        .onChange(of: reward != nil) { _, hasReward in
+            guard hasReward, let result = reward else { return }
+            Analytics.shared.logOnce(.firstGoalCompleted(categoryId: categoryId))
+            Analytics.shared.logOnce(.firstXPReceived(
+                categoryId: categoryId,
+                xpAwarded: result.finalXPAwarded,
+                resultingRank: result.newRank.rawValue
+            ))
         }
         .onReceive(ticker) { _ in
             guard categoryId == .focus else { return }

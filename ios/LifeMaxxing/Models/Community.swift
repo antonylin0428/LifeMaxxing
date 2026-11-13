@@ -13,6 +13,12 @@ struct Community: Codable, Identifiable, Hashable {
     let inviteCode: String?
 }
 
+struct UpdateCommunityResponse: Codable {
+    let communityId: String
+    let name: String
+    let description: String?
+}
+
 struct CommunityInvite: Codable, Identifiable {
     var id: String { communityId }
     let communityId: String

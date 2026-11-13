@@ -31,6 +31,7 @@ struct CreateEditGoalView: View {
                         if draft.trackingType == .numeric {
                             numericConfigSection
                         }
+                        xpSection
                     }
                     .padding(20)
                 }
@@ -55,6 +56,7 @@ struct CreateEditGoalView: View {
 
     private var canSave: Bool {
         guard !draft.name.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
+        guard let xp = Int(draft.xpValue), xp >= 1, xp <= 500 else { return false }
         if draft.trackingType == .numeric {
             guard let value = Double(draft.targetValue), value > 0 else { return false }
             guard !draft.unit.trimmingCharacters(in: .whitespaces).isEmpty else { return false }
@@ -120,6 +122,33 @@ struct CreateEditGoalView: View {
 
     private func formattedTarget(_ value: Double) -> String {
         value.truncatingRemainder(dividingBy: 1) == 0 ? String(format: "%.0f", value) : String(format: "%g", value)
+    }
+
+    // MARK: - XP Reward
+
+    private var xpSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            label("XP Reward")
+
+            HStack {
+                TextField("10", text: $draft.xpValue)
+                    .keyboardType(.numberPad)
+                    .font(Theme.font(17))
+                    .padding(14)
+                    .background(Theme.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .onChange(of: draft.xpValue) { _, v in
+                        draft.xpValue = String(v.filter(\.isNumber).prefix(3))
+                    }
+                Text("XP")
+                    .font(Theme.font(15))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+
+            Text("How much community XP members earn each time they complete this goal (1–500).")
+                .font(Theme.font(12))
+                .foregroundStyle(Theme.textSecondary)
+        }
     }
 
     // MARK: - Icon

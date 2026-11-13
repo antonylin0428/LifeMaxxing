@@ -21,9 +21,11 @@ final class AuthViewModel {
     func signUp() async {
         isLoading = true
         errorMessage = nil
+        Analytics.shared.log(.signupStarted(method: "email"))
         defer { isLoading = false }
         do {
             try await AuthService.shared.signUp(email: email, password: password, username: username)
+            Analytics.shared.log(.signupCompleted(method: "email"))
             pendingVerificationEmail = email
         } catch AuthServiceError.usernameAlreadyExists {
             // This email already has an unconfirmed account from a previous
@@ -45,7 +47,11 @@ final class AuthViewModel {
             // Auto sign-in so the user flows into onboarding without re-entering credentials
             try await AuthService.shared.signIn(email: emailToConfirm, password: password)
             pendingVerificationEmail = nil
-            // hasCompletedOnboarding stays false → RootView routes to OnboardingView
+            Analytics.shared.log(.emailVerificationCompleted)
+            // This account was just created by the Cognito post-confirmation
+            // trigger, so it definitively still needs setup. Saying so directly
+            // skips a GET /me round trip that could otherwise flash .resolving.
+            appState.onboardingServerStatus = .needsSetup
             appState.isSignedIn = true
             await Self.syncTimezone()
         } catch {
@@ -79,6 +85,11 @@ final class AuthViewModel {
         defer { isLoading = false }
         do {
             try await AuthService.shared.signIn(email: email, password: password)
+            // Could be any account, including one that onboarded on another
+            // device. Stay .unknown and let RootView read the server profile
+            // rather than guessing - guessing "new" here is what used to push
+            // returning users back through onboarding after a sign-out.
+            appState.onboardingServerStatus = .unknown
             appState.isSignedIn = true
             appState.currentUsername = username
             await Self.syncTimezone()
@@ -86,6 +97,41 @@ final class AuthViewModel {
             // Account exists but never finished email verification - route
             // back into Verify rather than leaving them stuck on Sign In.
             await recoverPendingVerification(email: email, message: AuthServiceError.userNotConfirmed.errorDescription)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func signInWithApple() async {
+        await signInWithSocialProvider(action: AuthService.shared.signInWithApple)
+    }
+
+    func signInWithGoogle() async {
+        await signInWithSocialProvider(action: AuthService.shared.signInWithGoogle)
+    }
+
+    /// Shared by both social providers: either one can land on a brand-new
+    /// or a returning Cognito user, exactly like signIn() above, so this
+    /// reuses the identical "stay .unknown, let RootView's GET /me resolve
+    /// it" pattern rather than guessing new-vs-returning here.
+    private func signInWithSocialProvider(action: () async throws -> Void) async {
+        guard !isLoading else { return }
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        do {
+            try await action()
+            // Unlike email signUp(), this single tap can land on either a
+            // brand-new or a returning Cognito user - which one is only
+            // known once RootView's GET /me resolves it, so there's no
+            // correct moment here to log a signup-specific event without
+            // mislabeling a returning user's sign-in as a signup.
+            appState.onboardingServerStatus = .unknown
+            appState.isSignedIn = true
+            await Self.syncTimezone()
+        } catch AuthServiceError.cancelled {
+            // User backed out of the Apple/Google sheet - silently return to
+            // Welcome, not an error to surface.
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -125,5 +171,8 @@ final class AuthViewModel {
         appState.isSignedIn = false
         appState.currentUsername = nil
         appState.hasCompletedOnboarding = false
+        appState.onboardingServerStatus = .unknown
+        appState.pendingPrimaryFocus = nil
+        Analytics.shared.resetOnceFlags()
     }
 }

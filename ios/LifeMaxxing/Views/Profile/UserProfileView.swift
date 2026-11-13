@@ -53,6 +53,7 @@ struct UserProfileView: View {
                 }
             }
             .padding(20)
+            .padding(.bottom, Theme.tabBarClearance)
         }
     }
 

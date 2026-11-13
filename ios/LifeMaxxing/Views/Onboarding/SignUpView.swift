@@ -11,12 +11,14 @@ struct SignUpView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 32) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Create account")
+                        Text("Save your progress")
                             .font(Theme.font(29))
                             .foregroundStyle(Theme.textPrimary)
-                        Text("Start your leveling journey today")
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("Create an account so your XP, streaks, rank, and goals stay with you.")
                             .font(Theme.font(16))
                             .foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(.top, 8)
 

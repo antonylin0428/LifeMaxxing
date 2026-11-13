@@ -17,6 +17,14 @@ struct CommunitiesAPI {
         return try await APIClient.shared.request(path: "/communities/\(id)", method: .get)
     }
 
+    @discardableResult
+    func updateCommunity(id: String, name: String, description: String) async throws -> UpdateCommunityResponse {
+        struct Body: Encodable { let name: String; let description: String? }
+        return try await APIClient.shared.request(
+            path: "/communities/\(id)", method: .put,
+            body: Body(name: name, description: description.isEmpty ? nil : description))
+    }
+
     func joinCommunity(id: String) async throws {
         struct JoinResponse: Decodable { let joined: Bool }
         let _: JoinResponse = try await APIClient.shared.request(
@@ -98,6 +106,7 @@ struct CommunitiesAPI {
                 goalId: g.id, name: g.name,
                 description: g.description.isEmpty ? nil : g.description,
                 icon: g.icon, trackingType: g.trackingType.rawValue, order: idx,
+                xpValue: Int(g.xpValue) ?? 10,
                 targetValue: g.trackingType == .numeric ? Double(g.targetValue) : nil,
                 unit: g.trackingType == .numeric ? g.unit : nil,
                 direction: g.trackingType == .numeric ? g.direction.rawValue : nil)

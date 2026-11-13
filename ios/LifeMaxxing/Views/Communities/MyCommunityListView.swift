@@ -83,6 +83,7 @@ struct MyCommunityListView: View {
                 }
             }
             .padding(20)
+            .padding(.bottom, Theme.tabBarClearance)
         }
     }
 

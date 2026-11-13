@@ -43,32 +43,48 @@ struct RootView: View {
     @Environment(AppState.self) private var appState
     @Environment(AuthViewModel.self) private var authViewModel
     @Environment(\.scenePhase) private var scenePhase
+    @State private var statusLookupFailed = false
+
+    private var route: OnboardingRoute {
+        appState.onboardingRoute(isVerificationPending: authViewModel.pendingVerificationEmail != nil)
+    }
 
     var body: some View {
         Group {
-            if appState.isSignedIn {
-                if appState.hasCompletedOnboarding {
-                    MainTabView()
-                } else {
-                    OnboardingView()
-                }
-            } else if authViewModel.pendingVerificationEmail != nil {
+            switch route {
+            case .main:
+                MainTabView()
+            case .personalize:
+                OnboardingView()
+            case .verifyEmail:
                 NavigationStack { VerifyEmailView() }
-            } else {
+            case .welcome:
                 WelcomeView()
+            case .resolving:
+                OnboardingResolvingView(didFail: statusLookupFailed) {
+                    statusLookupFailed = false
+                    await resolveOnboardingStatus()
+                }
             }
         }
         .task {
             guard !appState.isSignedIn else { return }
             if let session = try? await Amplify.Auth.fetchAuthSession(),
                session.isSignedIn {
-                // Session restore = returning user, skip onboarding
-                appState.hasCompletedOnboarding = true
+                // A restored session only proves "signed in", NOT "set up" -
+                // someone who quit midway through signup has one too. Routing
+                // reads the server profile instead (see .task(id:) below);
+                // assuming "complete" here used to strand those users in Home
+                // with no focus or category preferences ever saved.
                 appState.isSignedIn = true
                 // Keeps the server's day-boundary timezone current for
                 // returning users too (e.g. after traveling), not just at sign-in.
                 await AuthViewModel.syncTimezone()
             }
+        }
+        .task(id: route == .resolving) {
+            guard route == .resolving, !statusLookupFailed else { return }
+            await resolveOnboardingStatus()
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .background {
@@ -79,6 +95,57 @@ struct RootView: View {
             Task {
                 await AuthService.shared.signOut()
                 appState.isSignedIn = false
+            }
+        }
+    }
+
+    /// Reads the authoritative setup state off the user's profile. Only runs
+    /// when the local fast-path flag is absent, so returning users on their
+    /// own device never wait on it.
+    private func resolveOnboardingStatus() async {
+        do {
+            let user = try await ProfileAPI.shared.getMe()
+            let status = OnboardingStatus.resolve(from: user)
+            appState.onboardingServerStatus = status
+            // Cache "already set up" locally so later launches skip the lookup.
+            if status == .complete { appState.hasCompletedOnboarding = true }
+        } catch {
+            if error.isCancellation { return }
+            // Can't tell new from returning without this, and guessing either
+            // way is harmful, so surface it and let them retry.
+            statusLookupFailed = true
+        }
+    }
+}
+
+/// Shown for the brief moment between "signed in" and "we know whether setup
+/// is finished". Deliberately minimal - it must never look like a real screen.
+private struct OnboardingResolvingView: View {
+    let didFail: Bool
+    let retry: () async -> Void
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            if didFail {
+                VStack(spacing: 16) {
+                    Text("Couldn't load your profile")
+                        .font(Theme.font(19))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("Check your connection and try again.")
+                        .font(Theme.font(15))
+                        .foregroundStyle(Theme.textSecondary)
+                        .multilineTextAlignment(.center)
+                    Button("Try Again") { Task { await retry() } }
+                        .buttonStyle(PrimaryButtonStyle())
+                        .padding(.horizontal, 32)
+                        .padding(.top, 4)
+                }
+                .padding(32)
+            } else {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(Theme.accent)
             }
         }
     }

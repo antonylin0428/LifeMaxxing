@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-LifeMaxxing is a "Solo Leveling"-inspired iOS app: users complete daily goals across categories (Fitness, Screen Discipline, Study/Work, Personal Goals, optional Reflection/Spiritual Journey), earn XP, build per-category streaks, rank up through a tier ladder (Low Tier Normie 1 → Chad), add friends, and compare progress on a leaderboard.
+LifeMaxxing is a "Solo Leveling"-inspired iOS app: users complete daily goals across categories (Fitness, Screen Discipline, Study/Work, Personal Goals, optional Reflection/Spiritual Journey), earn XP, build per-category streaks, rank up through a tier ladder (Chud 1 → Chad), add friends, and compare progress on a leaderboard.
 
 The repo has two independent halves with no shared build tooling:
 - `backend/` — AWS SAM project (Cognito, API Gateway HTTP API, Lambda, DynamoDB)
@@ -73,3 +73,12 @@ MVVM. `App/` (AppState + Constants — Constants.swift holds `REPLACE_ME` placeh
 UI must only ever render XP/streak/rank values that came back in a decoded server response (e.g. `CompleteTaskResult`) — never compute or guess them client-side, matching the backend security model above.
 
 `AuthService.configure()` builds the Amplify `AuthCategoryConfiguration` programmatically from `Constants` (no `amplifyconfiguration.json` file) — if you add Amplify plugins/config, keep building nested `JSONValue` literals via an explicit intermediate `let` with a type annotation; inlining them deeply nested directly as a function argument fails Swift's type inference (`JSONValue` vs `Any` ambiguity).
+
+### SwiftUI navigation: never `NavigationLink(destination:)`, and watch where `navigationDestination(for:)` lives
+
+This cost a full day of debugging (a screen that intermittently wouldn't load, or loaded then froze solid a moment later) before being root-caused, so the rule is non-negotiable:
+
+1. **Never write `NavigationLink(destination: SomeView(...))` for a destination that owns its own `@State`** (a view model, etc.) — especially inside a `ForEach`. This older API eagerly *reconstructs* the destination (and re-initializes its `@State`) on every re-render of the row/parent, not just when tapped. For a stateful destination this can spiral into tens of thousands of reconstructions per second, pegging the CPU and sometimes preventing the push from ever completing. Always use `NavigationLink(value: someHashableValue)` paired with a matching `.navigationDestination(for: T.self) { ... }` instead.
+2. **Where you declare `.navigationDestination(for:)` matters just as much as using it.** Declaring it directly on a view that is itself a pushed, frequently-re-rendering destination (e.g. on a detail screen whose `@Observable` view model changes often) reproduces the same bug one level removed: the destination-resolver closure gets re-registered on every re-render, and SwiftUI re-resolves the already-displayed child in a feedback loop. Register `.navigationDestination(for:)` as high up the navigation stack as practical — ideally on the tab-root view (see `QuestsView.swift` / `MyCommunityListView.swift`'s `.navigationDestination(for: Community.self)` and `.navigationDestination(for: CommunityGoalNavigationTarget.self)`), not on an intermediate screen. If the destination needs data that's only available deeper in the hierarchy (e.g. a goal's parent `communityId`, which `CommunityGoal` itself doesn't carry), bundle it into a small `Hashable` wrapper struct pushed as the nav value instead of registering the destination lower down — see `CommunityGoalNavigationTarget` in `Models/CommunityGoal.swift`.
+
+**Symptom checklist** if a screen is misbehaving like this: it can look completely normal in a screenshot (a single frame renders fine) while the device is actually pinned at ~100% CPU on one core, unresponsive to input. A screenshot alone will not catch it. Diagnose with `ps -p <pid> -o %cpu=` sampled over a few seconds (idle should read ~0%), and if elevated, `sample <pid> 2 -file out.txt` to get an actual stack trace of the hot thread — grep it for repeated `init`/`body.getter` calls on the same view type to confirm a reconstruction loop before assuming anything else.

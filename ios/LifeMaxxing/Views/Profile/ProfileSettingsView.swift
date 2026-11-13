@@ -20,7 +20,7 @@ struct ProfileSettingsView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 28)
-                .padding(.bottom, 40)
+                .padding(.bottom, 40 + Theme.tabBarClearance)
             }
 
             // Full-screen error toast

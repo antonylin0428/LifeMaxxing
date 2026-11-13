@@ -363,9 +363,9 @@ The app uses a gamified ranking system.
 Ranks include:
 
 ```text
-Low Tier Normie 1
-Low Tier Normie 2
-Low Tier Normie 3
+Chud 1
+Chud 2
+Chud 3
 Mid Tier Normie 1
 Mid Tier Normie 2
 Mid Tier Normie 3

@@ -24,6 +24,19 @@ enum Theme {
     static let highlight        = Color(hex: "E8916A")
     static let ink              = Color(hex: "1A1A1A")
 
+    /// Extra bottom clearance scrollable content needs on screens hosted
+    /// inside MainTabView (its 4 tab roots, and anything pushed from them).
+    /// MainTabView builds its own swipeable paging with a manual HStack +
+    /// offset inside a GeometryReader rather than a standard TabView, and
+    /// floats its pill-shaped tab bar in via `.safeAreaInset(edge: .bottom)`
+    /// on that GeometryReader. That inset does not reliably reach ScrollViews
+    /// nested several layers down (through NavigationStack/frame/offset), so
+    /// without this, the last bit of scrollable content - often a submit
+    /// button - renders behind the floating tab bar instead of above it.
+    /// Add this as a trailing `.padding(.bottom, Theme.tabBarClearance)`
+    /// after a ScrollView's own content padding on any such screen.
+    static let tabBarClearance: CGFloat = 100
+
     static func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
         let name: String
         switch weight {

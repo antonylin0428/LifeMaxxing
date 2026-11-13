@@ -30,6 +30,7 @@ exports.handler = async (event) => {
         GSI1SK: `COMMUNITY#${communityId}`,
         userSub,
         communityId,
+        communityXP: 0,
         joinedAt: new Date().toISOString(),
       },
       ConditionExpression: 'attribute_not_exists(PK) AND attribute_not_exists(SK)',
