@@ -46,10 +46,19 @@ final class CommunityGoalViewModel {
                 try await CommunitiesAPI.shared.uploadCommunityPhoto(compressed, to: urlResponse.uploadUrl)
                 s3Key = urlResponse.s3Key
             }
+            let trimmedText = text?.isEmpty == false ? text : nil
             lastResult = try await CommunitiesAPI.shared.completeCommunityGoal(
                 communityId: communityId, goalId: goal.goalId,
-                photoS3Key: s3Key, text: text?.isEmpty == false ? text : nil, numericValue: numericValue)
+                photoS3Key: s3Key, text: trimmedText, numericValue: numericValue)
             submitSuccess = true
+            // Flips the screen from the submit form to the "Completed Today"
+            // state right away - goal.myCompletion is what both this screen's
+            // isCompletedToday/showingForm and the server itself use to tell
+            // "already done" apart, so this must be set the instant the
+            // server confirms success, not left for the next full reload.
+            goal = goal.completingToday(
+                text: trimmedText, hasPhoto: s3Key != nil,
+                numericValue: numericValue, metTarget: lastResult?.metTarget)
             await loadFeed()
         } catch {
             submitError = error.localizedDescription

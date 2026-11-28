@@ -161,7 +161,15 @@ final class AuthViewModel {
 
     func signOut() async {
         await AuthService.shared.signOut()
-        // Clear all per-user local state so the next account starts clean
+        // Clear all per-user local state so the next account starts clean.
+        // clearSessionCaches() is the one centralized trigger for every
+        // registered tab-root view model (Home/Quests/Leaderboard/Profile) -
+        // each resets its own cached XP/streaks/achievements/goals/profile/
+        // friend-activity/leaderboard state and discards any load still in
+        // flight, so a slow request from this account can never land under
+        // the next one. Everything below is state AppState/UserDefaults own
+        // directly rather than through a registered view model.
+        appState.clearSessionCaches()
         FocusTimerManager.shared.reset()
         ScreenDisciplineManager.shared.reset()
         UserDefaults.standard.removeObject(forKey: "sd_goal_minutes")
@@ -172,7 +180,6 @@ final class AuthViewModel {
         appState.currentUsername = nil
         appState.hasCompletedOnboarding = false
         appState.onboardingServerStatus = .unknown
-        appState.pendingPrimaryFocus = nil
         Analytics.shared.resetOnceFlags()
     }
 }

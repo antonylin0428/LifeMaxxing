@@ -42,8 +42,17 @@ struct HomeView: View {
                 Task { await viewModel.load() }
             }
         }
+        .navigationDestination(for: PersonalGoalNavigationTarget.self) { target in
+            PersonalGoalDetailView(goal: target.goal)
+        }
         .refreshable { await viewModel.load() }
         .task {
+            // Registering here (not in an initializer - @Environment isn't
+            // readable until the view's body/task runs) is what lets
+            // AppState.clearSessionCaches() reach this view model the
+            // instant sign-out happens, instead of only ever being reset by
+            // the next sign-in's reload below.
+            appState.registerSessionCache(viewModel)
             Analytics.shared.logOnce(.homeFirstView)
             await viewModel.load()
             appState.completedTodayIds = Set(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
@@ -54,6 +63,22 @@ struct HomeView: View {
                     await viewModel.load()
                     appState.completedTodayIds = Set(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
                 }
+            }
+        }
+        // All 4 tabs stay mounted at once (see MainTabView) with a constant
+        // offset, not actually removed/re-added to the hierarchy - .onAppear
+        // above never fires again just from switching tabs, so signing out
+        // of one account and into another in the same app session (no
+        // relaunch) left this dashboard showing the PREVIOUS account's
+        // user/categories/streak under the new account's chrome. Reacting
+        // to isSignedIn becoming true - which every sign-in path flips
+        // fresh after a sign-out sets it false - is what actually catches
+        // an account switch, regardless of which tab happens to be mounted.
+        .onChange(of: appState.isSignedIn) { _, isSignedIn in
+            guard isSignedIn else { return }
+            Task {
+                await viewModel.load()
+                appState.completedTodayIds = Set(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
             }
         }
         .safeAreaInset(edge: .bottom) {
@@ -202,15 +227,11 @@ struct HomeView: View {
             RoundedRectangle(cornerRadius: 28, style: .continuous)
                 .fill(Theme.surface)
 
-            // Mountain illustration (top-right)
+            // Mountain illustration (top-right) - stays behind the mascot
+            // for every rank, Chud tier included, rather than being
+            // replaced by it.
             GeometryReader { geo in
                 ZStack(alignment: .topTrailing) {
-                    // Sun
-                    Circle()
-                        .fill(Theme.accent.opacity(0.28))
-                        .frame(width: 70, height: 70)
-                        .offset(x: -20, y: 18)
-
                     // Mountain canvas
                     Canvas { ctx, size in
                         var far = Path()
@@ -237,6 +258,35 @@ struct HomeView: View {
                     .offset(y: geo.size.height - 114)
                 }
             }
+            .allowsHitTesting(false)
+
+            // Mascot (top-right, in front of the mountains) - every rank
+            // tier now has its own pose, sized and placed identically so
+            // ranking up never shifts the layout, just the character.
+            ZStack(alignment: .bottom) {
+                // Soft ground shadow, matching the reference art's
+                // flattened ellipse under the mascot's feet. Only the Chud
+                // pose needs this drawn in code - every other pose's source
+                // art already has its own shadow baked in. Wider and taller
+                // than the mascot's own footprint so its curve still has
+                // real height out where the body's rounded sides lift away
+                // from the feet - a same-width ellipse tapers to ~0 height
+                // at exactly that point, which is what read as a gap
+                // (floating) before.
+                if rank.mascotNeedsCodeDrawnShadow {
+                    Ellipse()
+                        .fill(Color(hex: "C9A98A").opacity(0.35))
+                        .frame(width: 104, height: 24)
+                        .offset(y: 4)
+                }
+                Image(rank.mascotImageName)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: rank.mascotNeedsCodeDrawnShadow ? 88 : 104)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .padding(.top, 34)
+            .padding(.trailing, 32)
             .allowsHitTesting(false)
 
             // Content
@@ -460,7 +510,7 @@ struct HomeView: View {
                             ZStack {
                                 RoundedRectangle(cornerRadius: 14, style: .continuous)
                                     .fill(achievement.isUnlocked
-                                          ? Color(hex: "FFE07A")
+                                          ? Theme.accent.opacity(0.18)
                                           : Theme.surface)
                                     .frame(width: 52, height: 52)
                                     .shadow(color: .black.opacity(achievement.isUnlocked ? 0.07 : 0.03),

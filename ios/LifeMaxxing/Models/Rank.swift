@@ -59,4 +59,33 @@ enum Rank: String, Codable, CaseIterable {
         guard let index = all.firstIndex(of: self), index + 1 < all.count else { return nil }
         return all[index + 1]
     }
+
+    /// The hero-card mascot pose for this rank's tier - one asset per tier
+    /// (Chud/Mid Tier Normie/High Tier Normie/Chad Light/Chad), matching
+    /// Assets.xcassets imageset names.
+    var mascotImageName: String {
+        switch self {
+        case .lowTierNormie1, .lowTierNormie2, .lowTierNormie3:
+            return "MascotChud"
+        case .midTierNormie1, .midTierNormie2, .midTierNormie3:
+            return "MascotMidTier"
+        case .highTierNormie1, .highTierNormie2, .highTierNormie3:
+            return "MascotHighTier"
+        case .chadLight:
+            return "MascotChadLight"
+        case .chad:
+            return "MascotChad"
+        }
+    }
+
+    /// Only the Chud pose shipped as a bare sticker with no ground shadow
+    /// baked into the art, so HomeView's hero card draws one in code just
+    /// for that tier. Every other pose's source art already includes its
+    /// own shadow.
+    var mascotNeedsCodeDrawnShadow: Bool {
+        switch self {
+        case .lowTierNormie1, .lowTierNormie2, .lowTierNormie3: return true
+        default: return false
+        }
+    }
 }

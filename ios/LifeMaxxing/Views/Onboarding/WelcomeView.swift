@@ -1,12 +1,10 @@
 import SwiftUI
 
 /// Navigation values for the signed-out stack. Uses the value +
-/// .navigationDestination pattern (see CLAUDE.md): PrimaryFocusView owns
-/// selection @State and re-renders on every tap, so a
-/// NavigationLink(destination:) here would rebuild its destination eagerly on
-/// each one.
+/// .navigationDestination pattern (see CLAUDE.md): a stateful destination
+/// (one that owns its own @State) re-renders on every tap, so a
+/// NavigationLink(destination:) here would rebuild it eagerly on each one.
 enum WelcomeDestination: Hashable {
-    case primaryFocus
     case signUp
     case signIn
 }
@@ -35,7 +33,7 @@ struct WelcomeView: View {
                         .accessibilityHidden(true)
 
                         VStack(spacing: 10) {
-                            Text("LifeMaxxing")
+                            Text("Peak")
                                 .font(Theme.font(35))
                                 .foregroundStyle(Theme.textPrimary)
                             Text("Level up your real life.")
@@ -90,7 +88,7 @@ struct WelcomeView: View {
                         .buttonStyle(SecondaryButtonStyle())
                         .disabled(authViewModel.isLoading)
 
-                        NavigationLink(value: WelcomeDestination.primaryFocus) {
+                        NavigationLink(value: WelcomeDestination.signUp) {
                             Text("Continue with Email")
                         }
                         .buttonStyle(SecondaryButtonStyle())
@@ -115,9 +113,8 @@ struct WelcomeView: View {
             // so the resolver isn't re-registered as those screens re-render.
             .navigationDestination(for: WelcomeDestination.self) { destination in
                 switch destination {
-                case .primaryFocus: PrimaryFocusView()
-                case .signUp:       SignUpView()
-                case .signIn:       SignInView()
+                case .signUp: SignUpView()
+                case .signIn: SignInView()
                 }
             }
         }

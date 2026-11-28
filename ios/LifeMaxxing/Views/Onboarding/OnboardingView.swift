@@ -14,10 +14,17 @@ struct OnboardingView: View {
     @State private var isSaving = false
     @State private var errorMessage: String?
 
+    @State private var username = ""
+    @State private var originalUsername = ""
+    @State private var usernameError: String?
+
+    // Asked here, post-auth, for every sign-in method - Apple/Google never
+    // pass through a pre-auth screen the way email signup used to, so this
+    // is the one place all three paths can answer it exactly once.
+    @State private var selectedFocus: CategoryId?
+
     private let core = CategoryId.allCases.filter { !$0.isOptional }
     private let optional = CategoryId.allCases.filter(\.isOptional)
-
-    private var primaryFocus: CategoryId? { appState.pendingPrimaryFocus }
 
     var body: some View {
         ZStack {
@@ -33,9 +40,8 @@ struct OnboardingView: View {
                 } else {
                     ScrollView(showsIndicators: false) {
                         VStack(spacing: 20) {
-                            if let primaryFocus {
-                                startingFocusSection(primaryFocus)
-                            }
+                            usernameSection
+                            startingFocusSection
                             coreSection
                             optionalSection
                             if let errorMessage {
@@ -75,26 +81,124 @@ struct OnboardingView: View {
         .padding(.bottom, 20)
     }
 
-    private func startingFocusSection(_ category: CategoryId) -> some View {
+    private var usernameSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionHeader(title: "Username")
+            Text("How friends and the leaderboard will see you.")
+                .font(Theme.font(13))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 12) {
+                Image(systemName: "at")
+                    .font(Theme.font(16, .regular))
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(width: 18)
+
+                TextField("username", text: $username)
+                    .font(Theme.font(17))
+                    .foregroundStyle(Theme.textPrimary)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .onChange(of: username) { _, newValue in
+                        usernameError = UsernameValidator.errorMessage(for: newValue)
+                    }
+
+                Text("\(username.count)/20")
+                    .font(Theme.font(13, .regular))
+                    .foregroundStyle(username.count > 20 ? Color(hex: "FF4444") : Theme.textSecondary)
+                    .monospacedDigit()
+
+                if !username.isEmpty {
+                    Image(systemName: usernameError == nil ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .font(Theme.font(17, .regular))
+                        .foregroundStyle(usernameError == nil ? Color(hex: "4CAF50") : Color(hex: "FF4444"))
+                        .transition(.scale.combined(with: .opacity))
+                        .animation(.spring(response: 0.2), value: usernameError)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 15)
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(
+                        usernameError != nil ? Color(hex: "FF4444").opacity(0.4) :
+                            (!username.isEmpty ? Color(hex: "4CAF50").opacity(0.4) : Color.clear),
+                        lineWidth: 1.5
+                    )
+            )
+
+            if let usernameError {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.circle")
+                        .font(Theme.font(12))
+                    Text(usernameError)
+                        .font(Theme.font(13))
+                }
+                .foregroundStyle(Color(hex: "FF4444"))
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .animation(.spring(response: 0.25), value: usernameError)
+            }
+        }
+    }
+
+    private var startingFocusSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionHeader(title: "Starting Focus")
-            HStack(spacing: 14) {
-                categoryIcon(category, isEnabled: true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(category.displayName)
-                        .font(Theme.font(16))
-                        .foregroundStyle(Theme.textPrimary)
-                    Text("We'll point you here first")
-                        .font(Theme.font(13))
-                        .foregroundStyle(Theme.textSecondary)
+            Text("What do you want to level up first? Pick one.")
+                .font(Theme.font(13))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                spacing: 10
+            ) {
+                ForEach(CategoryId.allCases) { category in
+                    focusCard(category)
                 }
-                Spacer()
             }
-            .padding(14)
-            .background(Theme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .accessibilityElement(children: .combine)
         }
+    }
+
+    private func focusCard(_ category: CategoryId) -> some View {
+        let isSelected = selectedFocus == category
+
+        return Button {
+            withAnimation(.spring(response: 0.25, dampingFraction: 0.7)) {
+                selectedFocus = category
+            }
+            Analytics.shared.log(.primaryFocusSelected(categoryId: category))
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: category.systemImageName)
+                    .font(Theme.font(16, .regular))
+                    .foregroundStyle(Theme.ink)
+                Text(category.displayName)
+                    .font(Theme.font(15))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(isSelected ? category.color : category.color.opacity(0.22))
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Theme.ink, lineWidth: isSelected ? 2 : 0)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(isSaving)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(category.displayName)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityHint("Sets your starting focus")
     }
 
     private var coreSection: some View {
@@ -183,9 +287,11 @@ struct OnboardingView: View {
             }
         }
         .buttonStyle(PrimaryButtonStyle())
-        // Guards the double tap: a second save would re-PUT the same
-        // preferences and race the first one's completion stamp.
-        .disabled(isSaving || isLoading)
+        // Guards the double tap (a second save would re-PUT the same
+        // preferences and race the first one's completion stamp) and
+        // requires an actual starting-focus pick, same as the old
+        // pre-auth screen used to.
+        .disabled(isSaving || isLoading || selectedFocus == nil)
         .padding(.horizontal, 32)
         .padding(.bottom, 32)
         .padding(.top, 8)
@@ -210,6 +316,18 @@ struct OnboardingView: View {
     /// never finished setup) can't silently switch someone's categories off.
     private func preloadCurrentSettings() async {
         defer { isLoading = false }
+        // Seeds the field with whatever username the account already has -
+        // a real one for native signups (chosen at Sign Up), or the ugly
+        // auto-generated placeholder for Apple/Google signups, who were
+        // never asked for one at all. Either way, re-running this screen
+        // can't silently rename someone out from under them.
+        if let user = try? await ProfileAPI.shared.getMe() {
+            username = user.username
+            originalUsername = user.username
+            // A returning-to-this-screen user (interrupted signup) already
+            // answered this - don't silently blank out their pick.
+            selectedFocus = user.primaryFocusCategory
+        }
         guard let categories = try? await ProfileAPI.shared.getCategories() else { return }
         enabledOptional = Set(
             categories
@@ -220,11 +338,18 @@ struct OnboardingView: View {
 
     private func save() async {
         guard !isSaving else { return }
+
+        // Validate before touching the network - a bad username shouldn't
+        // burn a half-done save of the category choices below it.
+        usernameError = UsernameValidator.errorMessage(for: username)
+        guard username.isEmpty || usernameError == nil else { return }
+
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }
 
         let chosen = core + optional.filter { enabledOptional.contains($0) }
+        let usernameChanged = username != originalUsername
 
         do {
             // Optional categories first, then the completion stamp. If any of
@@ -237,23 +362,30 @@ struct OnboardingView: View {
                 )
             }
             try await ProfileAPI.shared.updateProfile(
-                primaryFocus: primaryFocus,
+                username: usernameChanged ? username : nil,
+                primaryFocus: selectedFocus,
                 onboardingComplete: true
             )
         } catch {
-            errorMessage = error.localizedDescription
+            // A taken username is the one failure that belongs on the field
+            // itself, not the generic banner - it's the only actionable one.
+            if case APIError.server(409, _) = error {
+                usernameError = "That username is already taken"
+            } else {
+                errorMessage = error.localizedDescription
+            }
             return
         }
 
         Analytics.shared.log(.onboardingPreferencesSaved(
-            primaryFocus: primaryFocus,
+            primaryFocus: selectedFocus,
             reflectionEnabled: enabledOptional.contains(.reflection),
-            spiritualJourneyEnabled: enabledOptional.contains(.spiritual)
+            spiritualJourneyEnabled: enabledOptional.contains(.spiritual),
+            usernameCustomized: usernameChanged
         ))
 
         appState.localCategoryIds = chosen
         UserDefaults.standard.set(chosen.map(\.rawValue), forKey: "selectedCategoryIds")
-        appState.pendingPrimaryFocus = nil
         // Only now, with the server having accepted everything.
         appState.onboardingServerStatus = .complete
         appState.hasCompletedOnboarding = true

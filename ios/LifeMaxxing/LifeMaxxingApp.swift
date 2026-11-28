@@ -23,7 +23,12 @@ struct LifeMaxxingApp: App {
     }
 
     private static func applyGlobalAppearance() {
-        let bgColor = UIColor(red: 0.965, green: 0.961, blue: 0.949, alpha: 1)
+        // Derived from Theme.background itself (not a hand-typed
+        // approximation) so the system nav bar can never drift out of sync
+        // with the screen content below it - that mismatch used to show up
+        // as a visible seam at the top of any screen with an empty-looking
+        // nav bar (e.g. LeaderboardView, which has no title to mask it).
+        let bgColor = UIColor(Theme.background)
         let textColor = UIColor(red: 0.102, green: 0.102, blue: 0.102, alpha: 1)
 
         let nav = UINavigationBarAppearance()

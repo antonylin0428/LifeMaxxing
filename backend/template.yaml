@@ -87,6 +87,7 @@ Globals:
         PHOTOS_BUCKET: !Ref GymPhotosBucket
         PURCHASE_EVENTS_TABLE: !Ref PurchaseEventsTable
         COMMUNITY_FEED_TABLE: !Ref CommunityFeedTable
+        PERSONAL_GOALS_TABLE: !Ref PersonalGoalsTable
 
 Resources:
 
@@ -285,6 +286,15 @@ Resources:
         "POST /communities/{communityId}/join":
           ThrottlingBurstLimit: 10
           ThrottlingRateLimit: 5
+        "POST /me/goals":
+          ThrottlingBurstLimit: 5
+          ThrottlingRateLimit: 2
+        "POST /me/goals/{goalId}/checkin":
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 5
+        "DELETE /me/goals/{goalId}/checkin":
+          ThrottlingBurstLimit: 10
+          ThrottlingRateLimit: 5
 
   # ---------------------------------------------------------------------
   # DynamoDB tables - all on-demand (PAY_PER_REQUEST). See plan section 4
@@ -366,6 +376,28 @@ Resources:
         - AttributeName: SK
           KeyType: RANGE
 
+  # PK=USER#<sub>. Three row shapes share this one table (no GSI needed -
+  # every access pattern is a Query or GetItem scoped to the owning user):
+  #   SK=GOAL#<goalId>               - a goal's definition (title/description/status/order)
+  #   SK=CHECKIN#<goalId>#<date>     - one day's check-in for one goal (optional note); never deleted except by undo-today
+  #   SK=XPGATE#<date>               - permanent once-per-day anti-replay marker + the
+  #                                     reversal snapshot (see checkInPersonalGoal/undoPersonalGoalCheckIn);
+  #                                     never deleted, even on undo
+  PersonalGoalsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+
   FriendRequestsTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -431,6 +463,17 @@ Resources:
             Status: Enabled
             ExpirationInDays: 1
             Prefix: community-feed/
+          # The Fitness check-in photo is mandatory to log a workout, but
+          # nothing shows it to anyone but the photo's own owner (see
+          # getMyGymPhotos) - it never appears in the Friends Activity Feed.
+          # A short, dedicated lifetime keeps it from lingering once it's
+          # served its purpose. More specific than (and shorter than) the
+          # bucket-wide 30-day rule above, so this is the one that actually
+          # deletes gym-photos/ objects; avatars/ is unaffected.
+          - Id: DeleteGymPhotosAfter7Days
+            Status: Enabled
+            ExpirationInDays: 7
+            Prefix: gym-photos/
       CorsConfiguration:
         CorsRules:
           - AllowedMethods:
@@ -585,6 +628,190 @@ Resources:
             ApiId: !Ref HttpApi
             Path: /tasks/freeze
             Method: POST
+
+  # ---------------------------------------------------------------------
+  # Personal Goals: user-authored long-term goals with daily check-ins.
+  # The category's existing daily XP reward/streak/rank stay driven by the
+  # exact same DailyLogs/CategoryStats/XPEvents/Users mechanics completeTask
+  # already uses (see lifemaxxing-shared/completionMath.js) - these lambdas
+  # add a new trigger for that one reward, never a second XP system.
+  # ---------------------------------------------------------------------
+  ListPersonalGoalsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/listPersonalGoals/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:BatchGetItem
+              Resource: !GetAtt PersonalGoalsTable.Arn
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt UsersTable.Arn
+      Events:
+        ListPersonalGoals:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /me/goals
+            Method: GET
+
+  CreatePersonalGoalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/createPersonalGoal/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:PutItem
+              Resource: !GetAtt PersonalGoalsTable.Arn
+      Events:
+        CreatePersonalGoal:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /me/goals
+            Method: POST
+
+  UpdatePersonalGoalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/updatePersonalGoal/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+              Resource: !GetAtt PersonalGoalsTable.Arn
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt UsersTable.Arn
+      Events:
+        UpdatePersonalGoal:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /me/goals/{goalId}
+            Method: PUT
+
+  CheckInPersonalGoalFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/checkInPersonalGoal/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+              Resource:
+                - !GetAtt UsersTable.Arn
+                - !GetAtt CategoryStatsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:TransactWriteItems
+              Resource: !GetAtt PersonalGoalsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:PutItem
+                - dynamodb:TransactWriteItems
+              Resource:
+                - !GetAtt DailyLogsTable.Arn
+                - !GetAtt XPEventsTable.Arn
+                - !GetAtt CategoryStatsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:UpdateItem
+                - dynamodb:TransactWriteItems
+              Resource: !GetAtt UsersTable.Arn
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt CategoryStatsTable.Arn
+      Events:
+        CheckInPersonalGoal:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /me/goals/{goalId}/checkin
+            Method: POST
+
+  UndoPersonalGoalCheckInFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/undoPersonalGoalCheckIn/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt UsersTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:DeleteItem
+                - dynamodb:Query
+                - dynamodb:UpdateItem
+              Resource: !GetAtt PersonalGoalsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:Query
+                - dynamodb:DeleteItem
+                - dynamodb:TransactWriteItems
+              Resource: !GetAtt DailyLogsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:DeleteItem
+                - dynamodb:TransactWriteItems
+              Resource: !GetAtt XPEventsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:UpdateItem
+                - dynamodb:TransactWriteItems
+              Resource: !GetAtt CategoryStatsTable.Arn
+            - Effect: Allow
+              Action:
+                - dynamodb:UpdateItem
+                - dynamodb:TransactWriteItems
+              Resource: !GetAtt UsersTable.Arn
+      Events:
+        UndoPersonalGoalCheckIn:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /me/goals/{goalId}/checkin
+            Method: DELETE
+
+  GetPersonalGoalHistoryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/getPersonalGoalHistory/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+              Resource: !GetAtt PersonalGoalsTable.Arn
+      Events:
+        GetPersonalGoalHistory:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /me/goals/{goalId}/history
+            Method: GET
 
   GetMeFunction:
     Type: AWS::Serverless::Function
@@ -1142,7 +1369,9 @@ Resources:
               Resource: !GetAtt UsersTable.Arn
             - Effect: Allow
               Action: s3:GetObject
-              Resource: !Sub "${GymPhotosBucket.Arn}/community-feed/*"
+              Resource:
+                - !Sub "${GymPhotosBucket.Arn}/community-feed/*"
+                - !Sub "${GymPhotosBucket.Arn}/avatars/*"
       Events:
         GetCommunityGoalFeed:
           Type: HttpApi
@@ -1417,18 +1646,38 @@ Resources:
                 - !GetAtt DailyLogsTable.Arn
             - Effect: Allow
               Action: dynamodb:BatchGetItem
-              Resource:
-                - !GetAtt UsersTable.Arn
-                - !GetAtt CategoryStatsTable.Arn
-            - Effect: Allow
-              Action: s3:GetObject
-              Resource: !Sub "${GymPhotosBucket.Arn}/gym-photos/*"
+              Resource: !GetAtt UsersTable.Arn
       Events:
         GetFriendsFeed:
           Type: HttpApi
           Properties:
             ApiId: !Ref HttpApi
             Path: /feed/friends
+            Method: GET
+
+  # Private history of the caller's own Fitness check-in photos - strictly
+  # self-scoped (see the comment in the handler for why). This is the only
+  # place a gym photo is ever shown to anyone now that the Friends Activity
+  # Feed is text-only.
+  GetMyGymPhotosFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/getMyGymPhotos/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dynamodb:Query
+              Resource: !GetAtt DailyLogsTable.Arn
+            - Effect: Allow
+              Action: s3:GetObject
+              Resource: !Sub "${GymPhotosBucket.Arn}/gym-photos/*"
+      Events:
+        GetMyGymPhotos:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /me/gym-photos
             Method: GET
 
   # Apple App Store Server Notifications webhook. Public endpoint (no Cognito)

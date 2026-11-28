@@ -5,19 +5,15 @@ const { randomUUID } = require('node:crypto');
 const {
   getUserSub,
   isValidCategory,
-  calculateAwardedXP,
-  computeRank,
   todayString,
-  daysBetween,
+  computeCompletionUpdate,
+  evaluateAchievements,
+  requiresDedicatedCheckIn,
   http,
   dynamo,
 } = require('lifemaxxing-shared');
 
 const { ddb, TableNames } = dynamo;
-
-// Fitness rest days don't break the streak; every other category breaks on
-// any missed scheduled day. MVP keeps this as a flat per-category rule.
-const REST_DAY_ELIGIBLE_CATEGORIES = new Set(['FITNESS']);
 
 exports.handler = async (event) => {
   let userSub;
@@ -37,6 +33,15 @@ exports.handler = async (event) => {
   const { categoryId, idempotencyKey, photoS3Key, durationSeconds } = body;
   if (!categoryId || !isValidCategory(categoryId)) {
     return http.badRequest('categoryId is required and must be a known category');
+  }
+  // Personal Goal XP must be earned by checking into an actual goal
+  // (POST /me/goals/{goalId}/checkin) - rejecting it here closes off the
+  // old generic path as a way to earn that XP with zero recorded progress.
+  // This is a deliberate behavior change for any not-yet-updated client
+  // still calling this route for Personal Goals: it now gets a clear 400
+  // instead of silently awarding XP.
+  if (requiresDedicatedCheckIn(categoryId)) {
+    return http.badRequest('This category requires checking into a specific goal - update the app to continue.');
   }
   if (!idempotencyKey || typeof idempotencyKey !== 'string') {
     return http.badRequest('idempotencyKey is required');
@@ -94,49 +99,24 @@ exports.handler = async (event) => {
     ? `LOG#${serverDate}#${categoryId}#${idempotencyKey}`
     : `LOG#${serverDate}#${categoryId}`;
 
-  // Reset the per-category daily cap counter if it's a new day.
-  const categoryXPAlreadyToday = categoryStats.lastXPDate === serverDate ? categoryStats.categoryXPToday : 0;
-  const totalXPAlreadyToday = user.totalXPTodayDate === serverDate ? user.totalXPToday : 0;
-
-  // Step 2: compute the new streak count.
-  let newStreak;
-  if (!categoryStats.lastCompletedDate) {
-    newStreak = 1;
-  } else {
-    const gap = daysBetween(categoryStats.lastCompletedDate, serverDate);
-    if (gap === 0) {
-      // Idempotency PutItem below will reject this as a duplicate anyway.
-      newStreak = categoryStats.currentStreak;
-    } else if (gap === 1) {
-      newStreak = categoryStats.currentStreak + 1;
-    } else if (REST_DAY_ELIGIBLE_CATEGORIES.has(categoryId) && gap <= 2) {
-      // One planned rest day does not break a Fitness streak.
-      newStreak = categoryStats.currentStreak + 1;
-    } else {
-      newStreak = 1; // streak broken
-    }
-  }
-
-  const xp = calculateAwardedXP({
-    categoryId,
-    streakDaysAfterThisCompletion: newStreak,
+  // Step 2: compute the new streak/XP/rank. Shared with the personal-goal
+  // check-in path (lifemaxxing-shared/completionMath.js) so the two can
+  // never calculate this differently.
+  const {
+    newStreak,
+    xp,
     categoryXPAlreadyToday,
     totalXPAlreadyToday,
+    isFirstActivityToday,
+    newActiveDaysAllTime,
+    newTotalXP,
+    newRank,
+  } = computeCompletionUpdate({
+    categoryId,
+    categoryStats,
+    user,
+    serverDate,
     durationSeconds: durationSeconds ?? undefined,
-  });
-
-  // First completion of ANY category today (used both to reset the daily XP
-  // cap counter above and to drive the Century Club all-time active-days count).
-  const isFirstActivityToday = user.totalXPTodayDate !== serverDate;
-  const newActiveDaysAllTime = (user.activeDaysAllTime || 0) + (isFirstActivityToday ? 1 : 0);
-
-  const newTotalXP = user.totalXP + xp.finalXPAwarded;
-  const newRank = computeRank({
-    totalXP: newTotalXP,
-    activeDaysLast30: user.activeDaysLast30 || 0,
-    activeDaysLast60: user.activeDaysLast60 || 0,
-    categoryStreakDays: [newStreak], // MVP: full cross-category streak snapshot is a post-MVP enrichment
-    eliteWeeksCount: user.eliteWeeksCount || 0,
   });
 
   const nowIso = new Date().toISOString();
@@ -157,6 +137,10 @@ exports.handler = async (event) => {
               xpAwarded: xp.finalXPAwarded,
               completedAtServerTime: nowIso,
               ...(photoS3Key ? { photoS3Key } : {}),
+              // Lets the Friends Activity Feed say "25m Focus session"
+              // instead of just "Focus session" - harmless to omit for
+              // every other category.
+              ...(categoryId === 'FOCUS' ? { durationSeconds } : {}),
             },
             ConditionExpression: 'attribute_not_exists(PK) AND attribute_not_exists(SK)',
           },
@@ -222,7 +206,10 @@ exports.handler = async (event) => {
   }
 
   // Achievement checks (non-blocking — XP was already committed).
-  const newlyUnlocked = await computeNewAchievements({
+  const newlyUnlocked = await evaluateAchievements({
+    ddb,
+    TableNames,
+    QueryCommand,
     userSub,
     categoryId,
     newStreak,
@@ -256,46 +243,3 @@ exports.handler = async (event) => {
     newAchievements: newlyUnlocked,
   });
 };
-
-const TRIPLE_THREAT_STREAK_DAYS = 14; // 2 weeks
-const TRIPLE_THREAT_CATEGORY_COUNT = 3;
-const CENTURY_CLUB_ACTIVE_DAYS = 100;
-
-async function computeNewAchievements({ userSub, categoryId, newStreak, newActiveDaysAllTime, existingAchievements }) {
-  const has = (id) => existingAchievements.includes(id);
-  const earned = [];
-
-  // Deliberately NOT gated on "is this literally the first-ever FITNESS
-  // completion" (categoryStats.lastCompletedDate being null before this
-  // transaction) - that condition can only ever be true once per account,
-  // for good. Any account whose first-ever Fitness completion happened
-  // before this achievement existed (or before it was granted correctly)
-  // would otherwise be permanently locked out of it, since CategoryStats'
-  // lastCompletedDate never resets back to null. Granting it to anyone who
-  // completes FITNESS and doesn't have it yet self-heals that case on their
-  // very next workout, with identical behavior for genuinely new accounts
-  // (their real first completion is also the first time `!has(...)` is true).
-  if (categoryId === 'FITNESS' && !has('first-workout')) earned.push('first-workout');
-  if (newStreak >= 7  && !has('streak-7'))    earned.push('streak-7');
-  if (newStreak >= 30 && !has('iron-will'))   earned.push('iron-will');
-
-  // Triple Threat: 3 categories each holding a >=14-day streak at the same time.
-  // The CATEGORY_STATS row for `categoryId` was already updated to `newStreak`
-  // by the transaction above, so a plain query reflects the current snapshot.
-  if (newStreak >= TRIPLE_THREAT_STREAK_DAYS && !has('triple-threat')) {
-    const { Items: allCategoryStats = [] } = await ddb.send(new QueryCommand({
-      TableName: TableNames.CATEGORY_STATS,
-      KeyConditionExpression: 'PK = :pk',
-      ExpressionAttributeValues: { ':pk': `USER#${userSub}` },
-    }));
-    const qualifyingCategories = allCategoryStats.filter(
-      (stat) => (stat.currentStreak || 0) >= TRIPLE_THREAT_STREAK_DAYS
-    ).length;
-    if (qualifyingCategories >= TRIPLE_THREAT_CATEGORY_COUNT) earned.push('triple-threat');
-  }
-
-  // Century Club: at least one goal completed on 100 distinct days since joining.
-  if (newActiveDaysAllTime >= CENTURY_CLUB_ACTIVE_DAYS && !has('century-club')) earned.push('century-club');
-
-  return earned;
-}

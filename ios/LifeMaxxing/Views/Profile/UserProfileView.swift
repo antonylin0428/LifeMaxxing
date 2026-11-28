@@ -198,7 +198,7 @@ struct AchievementBadge: View {
             ZStack {
                 Circle()
                     .fill(achievement.isUnlocked
-                          ? Color(hex: "FFE07A").opacity(0.8)
+                          ? Theme.accent.opacity(0.18)
                           : Theme.surfaceSecondary)
                     .frame(width: 56, height: 56)
                 Image(systemName: achievement.iconName)
@@ -233,7 +233,7 @@ struct AchievementDetailSheet: View {
             ZStack {
                 Circle()
                     .fill(achievement.isUnlocked
-                          ? Color(hex: "FFE07A").opacity(0.8)
+                          ? Theme.accent.opacity(0.18)
                           : Theme.surfaceSecondary)
                     .frame(width: 100, height: 100)
                 Image(systemName: achievement.iconName)

@@ -20,10 +20,14 @@ targets:
     info:
       path: LifeMaxxing/Resources/Info.plist
       properties:
-        CFBundleDisplayName: LifeMaxxing
+        CFBundleDisplayName: Peak
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
+        # The app only ever talks HTTPS/TLS to API Gateway and Cognito - no
+        # custom/proprietary encryption - so this is exempt and skips the
+        # export-compliance question on every TestFlight/App Store upload.
+        ITSAppUsesNonExemptEncryption: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.antonylin.lifemaxxing

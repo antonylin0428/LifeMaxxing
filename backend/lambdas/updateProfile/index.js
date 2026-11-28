@@ -21,10 +21,12 @@ exports.handler = async (event) => {
     return http.badRequest('Invalid JSON');
   }
 
-  const { username, avatarKey, timezone, primaryFocus, onboardingComplete } = body;
+  const { username, avatarKey, timezone, primaryFocus, onboardingComplete, shareActivityWithFriends } = body;
   if (username === undefined && avatarKey === undefined && timezone === undefined
-      && primaryFocus === undefined && onboardingComplete === undefined) {
-    return http.badRequest('Provide at least one of: username, avatarKey, timezone, primaryFocus, onboardingComplete');
+      && primaryFocus === undefined && onboardingComplete === undefined && shareActivityWithFriends === undefined) {
+    return http.badRequest(
+      'Provide at least one of: username, avatarKey, timezone, primaryFocus, onboardingComplete, shareActivityWithFriends'
+    );
   }
 
   const nowIso = new Date().toISOString();
@@ -81,6 +83,23 @@ exports.handler = async (event) => {
     } else {
       setExprs.push('primaryFocus = :pf');
       vals[':pf'] = primaryFocus;
+    }
+  }
+
+  // Controls whether the Friends Activity Feed shows this person's
+  // completions to their friends. Absence of the attribute means "sharing"
+  // (see getFriendsFeed) - only an explicit false here ever writes it, so
+  // flipping it back on just removes the attribute rather than writing
+  // true, keeping "unset" and "true" equivalent on read.
+  if (shareActivityWithFriends !== undefined) {
+    if (typeof shareActivityWithFriends !== 'boolean') {
+      return http.badRequest('shareActivityWithFriends must be a boolean');
+    }
+    if (shareActivityWithFriends === false) {
+      setExprs.push('shareActivityWithFriends = :saf');
+      vals[':saf'] = false;
+    } else {
+      removeExprs.push('shareActivityWithFriends');
     }
   }
 

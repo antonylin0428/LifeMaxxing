@@ -25,7 +25,16 @@ struct FeedAPI {
         }
     }
 
-    func getFriendsFeed() async throws -> [FeedPost] {
+    /// Text-only completion activity from friends (and the caller's own
+    /// completions). Never returns a photo - see GymPhoto/getMyGymPhotos
+    /// for the one place the Fitness check-in photo is still visible, and
+    /// only to the person who took it.
+    func getFriendsActivity() async throws -> [FriendActivity] {
         return try await APIClient.shared.request(path: "/feed/friends", method: .get)
+    }
+
+    /// The caller's own past Fitness check-in photos, private by design.
+    func getMyGymPhotos() async throws -> [GymPhoto] {
+        return try await APIClient.shared.request(path: "/me/gym-photos", method: .get)
     }
 }

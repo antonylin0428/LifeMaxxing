@@ -6,6 +6,7 @@ import UIKit
 @MainActor
 final class ProfileSettingsViewModel {
     private var originalUsername = ""
+    private var originalSharesActivity = true
 
     var username: String = "" {
         didSet { validateUsername() }
@@ -16,9 +17,11 @@ final class ProfileSettingsViewModel {
     var saveError: String?
     var saveSuccess = false
     var usernameError: String?
+    /// "Share my completions with friends" - see User.sharesActivity.
+    var sharesActivity = true
 
     var hasChanges: Bool {
-        username != originalUsername || selectedImageData != nil
+        username != originalUsername || selectedImageData != nil || sharesActivity != originalSharesActivity
     }
 
     var canSave: Bool {
@@ -31,6 +34,8 @@ final class ProfileSettingsViewModel {
         originalUsername = user.username
         username = user.username
         usernameError = nil
+        originalSharesActivity = user.sharesActivity
+        sharesActivity = user.sharesActivity
     }
 
     func applyPhoto(_ data: Data) {
@@ -39,15 +44,7 @@ final class ProfileSettingsViewModel {
     }
 
     private func validateUsername() {
-        if username.count < 3 {
-            usernameError = username.isEmpty ? nil : "At least 3 characters required"
-        } else if username.count > 20 {
-            usernameError = "Maximum 20 characters"
-        } else if username.range(of: "^[a-zA-Z0-9_]+$", options: .regularExpression) == nil {
-            usernameError = "Letters, numbers, and underscores only"
-        } else {
-            usernameError = nil
-        }
+        usernameError = UsernameValidator.errorMessage(for: username)
     }
 
     func save() async {
@@ -69,13 +66,19 @@ final class ProfileSettingsViewModel {
             }
 
             let updatedUsername = username != originalUsername ? username : nil
+            let updatedSharing = sharesActivity != originalSharesActivity ? sharesActivity : nil
             try await ProfileAPI.shared.updateProfile(
                 username: updatedUsername,
-                avatarKey: newAvatarKey
+                avatarKey: newAvatarKey,
+                shareActivityWithFriends: updatedSharing
             )
             saveSuccess = true
         } catch {
-            saveError = error.localizedDescription
+            if case APIError.server(409, _) = error {
+                usernameError = "That username is already taken"
+            } else {
+                saveError = error.localizedDescription
+            }
         }
     }
 }

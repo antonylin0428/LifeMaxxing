@@ -23,6 +23,20 @@ struct CommunitySettingsView: View {
         Color(hex: "B4D4A8"), Color(hex: "E0B4C4"), Color(hex: "E8D4A8"),
     ]
 
+    // Goal icon tiles use a separate, paler bg/deeper-icon pair per hue
+    // (not pastelPalette itself at different opacities - sampled directly
+    // from the reference design, where background and icon aren't simple
+    // tints of one another) rather than the solid-fill pastel circles used
+    // for avatars/member dots elsewhere on this screen.
+    private let goalIconBgPalette: [Color] = [
+        Color(hex: "F6E2D6"), Color(hex: "DFE7F1"), Color(hex: "E8E1F3"),
+        Color(hex: "DEEAD7"), Color(hex: "F4E0E7"), Color(hex: "F2E7D2"),
+    ]
+    private let goalIconFgPalette: [Color] = [
+        Color(hex: "C76F45"), Color(hex: "4F6E95"), Color(hex: "7A66AE"),
+        Color(hex: "5F8A4A"), Color(hex: "B5607C"), Color(hex: "A1813F"),
+    ]
+
     init(communityId: String) {
         self.communityId = communityId
         _viewModel = State(initialValue: CommunitySettingsViewModel(communityId: communityId))
@@ -47,16 +61,17 @@ struct CommunitySettingsView: View {
                         .listRowSeparator(.hidden)
 
                     ForEach($viewModel.goals) { $goal in
-                        goalRow(goal: goal, color: pastelPalette[(viewModel.goals.firstIndex(where: { $0.id == goal.id }) ?? 0) % pastelPalette.count])
-                            .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
+                        let index = viewModel.goals.firstIndex(where: { $0.id == goal.id }) ?? 0
+                        goalRow(goal: goal, index: index, isFirst: index == 0, isLast: false)
+                            .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
                     .onDelete { viewModel.removeGoal(at: $0) }
                     .onMove { viewModel.moveGoal(from: $0, to: $1) }
 
-                    addGoalRow
-                        .listRowInsets(EdgeInsets(top: 5, leading: 20, bottom: 5, trailing: 20))
+                    addGoalRow(isFirst: viewModel.goals.isEmpty)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
 
@@ -90,6 +105,7 @@ struct CommunitySettingsView: View {
                 }
             }
             .listStyle(.plain)
+            .listSectionSpacing(.compact)
             .scrollContentBackground(.hidden)
             .environment(\.editMode, .constant(isReordering ? .active : .inactive))
             .disabled(viewModel.isLoading)
@@ -216,7 +232,7 @@ struct CommunitySettingsView: View {
                 .foregroundStyle(Theme.textSecondary.opacity(0.5))
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.vertical, 18)
     }
 
     // MARK: - Goals
@@ -228,13 +244,14 @@ struct CommunitySettingsView: View {
                 .foregroundStyle(Theme.textSecondary)
                 .tracking(0.6)
             Spacer()
-            Button(isReordering ? "Done" : "Reorder") {
+            Button(isReordering ? "Done" : "Edit") {
                 withAnimation(.spring(duration: 0.25)) { isReordering.toggle() }
             }
             .font(Theme.font(13, .regular))
             .foregroundStyle(Theme.accent)
         }
-        .padding(.bottom, 8)
+        .padding(.top, 24)
+        .padding(.bottom, 6)
     }
 
     private var footerText: some View {
@@ -244,63 +261,87 @@ struct CommunitySettingsView: View {
             .padding(.top, 2)
     }
 
-    private var addGoalRow: some View {
+    /// Shared background for every row inside the goals "card" - only the
+    /// first and last row round their outer corners, so a stack of flush,
+    /// divider-separated rows reads as one continuous card instead of the
+    /// individually-boxed-with-gaps look this used to have. Applied via
+    /// `.background()` on each row's own (inset) content rather than
+    /// `.listRowBackground()` - the latter always stretches full-bleed to
+    /// the screen edges regardless of listRowInsets, which was swallowing
+    /// this card's side margins.
+    private func cardRowBackground(isFirst: Bool, isLast: Bool) -> some View {
+        UnevenRoundedRectangle(
+            topLeadingRadius: isFirst ? 16 : 0,
+            bottomLeadingRadius: isLast ? 16 : 0,
+            bottomTrailingRadius: isLast ? 16 : 0,
+            topTrailingRadius: isFirst ? 16 : 0,
+            style: .continuous
+        )
+        .fill(Theme.surface)
+        .shadow(color: .black.opacity(0.04), radius: 6, x: 0, y: 2)
+    }
+
+    private func addGoalRow(isFirst: Bool) -> some View {
         Button {
             viewModel.addGoal()
             editingGoal = viewModel.goals.last
         } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "plus.circle.fill")
+            HStack(spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Theme.accent.opacity(0.5), lineWidth: 1.5)
+                        .frame(width: 40, height: 40)
+                    Image(systemName: "plus")
+                        .font(Theme.font(16, .semibold))
+                        .foregroundStyle(Theme.accent)
+                }
+                Text("Add a goal")
+                    .font(Theme.font(16, .semibold))
                     .foregroundStyle(Theme.accent)
-                Text("Add Goal")
-                    .font(Theme.font(15, .regular))
-                    .foregroundStyle(Theme.textPrimary)
                 Spacer()
             }
-            .padding(14)
-            .background(Theme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                    .foregroundStyle(Theme.border)
-            )
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .background(cardRowBackground(isFirst: isFirst, isLast: true))
         }
         .buttonStyle(.plain)
     }
 
-    private func goalRow(goal: CommunityGoalDraft, color: Color) -> some View {
+    private func goalRow(goal: CommunityGoalDraft, index: Int, isFirst: Bool, isLast: Bool) -> some View {
         Button { editingGoal = goal } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(color.opacity(0.75))
-                        .frame(width: 44, height: 44)
-                    Image(systemName: goal.icon)
-                        .font(Theme.font(18, .regular))
-                        .foregroundStyle(Theme.ink)
+            VStack(spacing: 0) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(goalIconBgPalette[index % goalIconBgPalette.count])
+                            .frame(width: 40, height: 40)
+                        Image(systemName: goal.icon)
+                            .font(Theme.font(16, .regular))
+                            .foregroundStyle(goalIconFgPalette[index % goalIconFgPalette.count])
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(goal.name.isEmpty ? "Unnamed Goal" : goal.name)
+                            .font(Theme.font(16, .regular))
+                            .foregroundStyle(goal.name.isEmpty ? Theme.textSecondary : Theme.textPrimary)
+
+                        Text("\(goal.trackingType.displayName) · +\(Int(goal.xpValue) ?? 10) XP")
+                            .font(Theme.font(12))
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+
+                    Spacer()
+
+                    Image(systemName: "chevron.right")
+                        .font(Theme.font(13, .regular))
+                        .foregroundStyle(Theme.textSecondary.opacity(0.4))
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(goal.name.isEmpty ? "Unnamed Goal" : goal.name)
-                        .font(Theme.font(16, .regular))
-                        .foregroundStyle(goal.name.isEmpty ? Theme.textSecondary : Theme.textPrimary)
-
-                    Text("\(goal.trackingType.displayName) · +\(Int(goal.xpValue) ?? 10) XP")
-                        .font(Theme.font(12))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-
-                Spacer()
-
-                Image(systemName: "chevron.right")
-                    .font(Theme.font(13, .regular))
-                    .foregroundStyle(Theme.textSecondary.opacity(0.4))
+                Divider().padding(.leading, 16)
             }
-            .padding(14)
-            .background(Theme.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .shadow(color: .black.opacity(0.04), radius: 6, x: 0, y: 2)
+            .background(cardRowBackground(isFirst: isFirst, isLast: isLast))
         }
         .buttonStyle(.plain)
     }
@@ -312,6 +353,7 @@ struct CommunitySettingsView: View {
             .font(Theme.font(12, .semibold))
             .foregroundStyle(Theme.textSecondary)
             .tracking(0.6)
+            .padding(.top, 16)
             .padding(.bottom, 8)
     }
 

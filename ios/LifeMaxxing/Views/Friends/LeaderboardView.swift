@@ -7,9 +7,8 @@ struct ShowFriendsList: Hashable {}
 struct ShowAddFriend: Hashable {}
 
 struct LeaderboardView: View {
+    @Environment(AppState.self) private var appState
     @State private var viewModel = LeaderboardViewModel()
-    @State private var feedPosts: [FeedPost] = []
-    @State private var isFeedLoading = false
 
     var body: some View {
         ZStack {
@@ -30,9 +29,11 @@ struct LeaderboardView: View {
                         .padding(.horizontal, 20)
                         .padding(.bottom, 24)
 
-                        // Community Feed section
-                        sectionHeader("Community Feed")
-                        communityFeed
+                        // Friend Activity section - text-only completion
+                        // notifications. Photos are exclusive to paid
+                        // Community Groups now (see CommunityDetailView).
+                        sectionHeader("Friend Activity")
+                        friendActivityFeed
                             .padding(.horizontal, 20)
                             .padding(.bottom, 36 + Theme.tabBarClearance)
                     }
@@ -41,7 +42,6 @@ struct LeaderboardView: View {
             }
             .refreshable {
                 await viewModel.load()
-                await loadFeed()
             }
         }
         .toolbar {
@@ -53,8 +53,29 @@ struct LeaderboardView: View {
             }
         }
         .task {
+            // See the matching comment in HomeView - registering here is
+            // what lets AppState.clearSessionCaches() reach this view model
+            // immediately on sign-out.
+            appState.registerSessionCache(viewModel)
             await viewModel.load()
-            await loadFeed()
+        }
+        // All 4 tabs stay mounted at once in this app (see MainTabView) -
+        // .task only runs once, on first appearance, so it never re-fires
+        // just from switching back to this tab. Every completion path
+        // (CategoryDetailView's complete/submitFocusSession/submitWorkout/
+        // submitScreenTime) already marks appState.completedTodayIds right
+        // after a successful save, regardless of which tab it happened on -
+        // reacting to that single shared signal is what actually keeps this
+        // screen from showing a stale snapshot from whenever it first loaded.
+        .onChange(of: appState.completedTodayIds) { _, _ in
+            Task { await viewModel.load() }
+        }
+        // Separate from the onChange above: completedTodayIds happening to
+        // match between two accounts would mean that one never fires, so
+        // switching accounts needs its own explicit, guaranteed trigger.
+        .onChange(of: appState.isSignedIn) { _, isSignedIn in
+            guard isSignedIn else { return }
+            Task { await viewModel.load() }
         }
         .navigationDestination(for: ShowFriendsList.self) { _ in
             FriendsListView()
@@ -86,111 +107,116 @@ struct LeaderboardView: View {
     }
 
     @ViewBuilder
-    private var communityFeed: some View {
-        if isFeedLoading && feedPosts.isEmpty {
+    private var friendActivityFeed: some View {
+        if viewModel.isFeedLoading && viewModel.activities.isEmpty {
             FeedSkeletonView()
-        } else if feedPosts.isEmpty {
+        } else if viewModel.activities.isEmpty {
             VStack(spacing: 12) {
-                Image(systemName: "photo.on.rectangle.angled")
+                Image(systemName: "bolt.heart")
                     .font(Theme.font(37))
                     .foregroundStyle(Theme.textSecondary.opacity(0.5))
-                Text("No gym posts yet — be the first!")
+                Text("Nothing yet — completed goals from you and your friends show up here.")
                     .font(Theme.font(15))
                     .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 40)
         } else {
-            VStack(spacing: 16) {
-                ForEach(feedPosts) { post in
-                    feedCard(post)
+            VStack(spacing: 0) {
+                // Flat on the page background rather than a card - the
+                // divider is indented to start under the text column (not
+                // the avatar), matching the reference's look.
+                VStack(spacing: 0) {
+                    ForEach(Array(viewModel.activities.enumerated()), id: \.element.id) { index, activity in
+                        activityRow(activity)
+                        if index < viewModel.activities.count - 1 {
+                            // A neutral gray rather than Theme.border - that
+                            // warm cream tone is too close to this screen's
+                            // equally-warm page background to read once the
+                            // divider isn't sitting on a white card anymore.
+                            // Darker than a literal reference-image sample
+                            // (DCD7D8) turned out to be once it was rendered -
+                            // that read as barely-there against the page.
+                            Divider()
+                                .overlay(Color(hex: "AFA9A7"))
+                                .padding(.leading, Self.activityAvatarSize + Self.activityRowSpacing)
+                        }
+                    }
                 }
+
+                communitiesHint
             }
         }
     }
 
-    private func feedCard(_ post: FeedPost) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            AsyncImage(url: URL(string: post.photoUrl)) { phase in
-                switch phase {
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFill()
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 220)
-                        .clipped()
-                case .failure:
-                    Color(hex: "E8E8E4")
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 220)
-                        .overlay(
-                            Image(systemName: "photo")
-                                .foregroundStyle(Theme.textSecondary)
-                        )
-                default:
-                    Color(hex: "E8E8E4")
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 220)
-                        .shimmer()
-                }
-            }
-            .clipShape(UnevenRoundedRectangle(
-                topLeadingRadius: 16, bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0, topTrailingRadius: 16,
-                style: .continuous
-            ))
+    private static let activityAvatarSize: CGFloat = 44
+    private static let activityRowSpacing: CGFloat = 14
 
-            HStack(spacing: 12) {
+    private func activityRow(_ activity: FriendActivity) -> some View {
+        NavigationLink(value: UserProfileNavigationTarget(sub: activity.sub, initialUsername: activity.username)) {
+            HStack(alignment: .top, spacing: Self.activityRowSpacing) {
                 Circle()
                     .fill(Color(hex: "E8E8E4"))
-                    .frame(width: 38, height: 38)
+                    .frame(width: Self.activityAvatarSize, height: Self.activityAvatarSize)
                     .overlay(
-                        Text(String(post.username.prefix(1)).uppercased())
-                            .font(Theme.font(16))
+                        Text(String(activity.username.prefix(1)).uppercased())
+                            .font(Theme.font(17))
                             .foregroundStyle(Theme.ink)
                     )
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(post.username)
-                        .font(Theme.font(13, .regular))
-                        .foregroundStyle(Theme.textPrimary)
+                VStack(alignment: .leading, spacing: 4) {
+                    (
+                        Text(activity.username).fontWeight(.semibold)
+                        + Text(" completed ")
+                        + Text(activityLabel(activity))
+                    )
+                    .font(Theme.font(15, .regular))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+
                     HStack(spacing: 5) {
-                        if post.currentStreak > 0 {
-                            HStack(spacing: 3) {
-                                Image(systemName: "flame.fill")
-                                    .font(Theme.font(10))
-                                    .foregroundStyle(Theme.accent)
-                                Text("\(post.currentStreak)")
-                                    .font(Theme.font(11, .regular))
-                                    .foregroundStyle(Theme.textSecondary)
-                            }
-                        }
-                        Text(timeAgo(post.completedAt))
-                            .font(Theme.font(11))
+                        Image(systemName: activity.categoryId.systemImageName)
+                            .font(Theme.font(10, .regular))
                             .foregroundStyle(Theme.textSecondary)
+                        Text(activity.categoryId.displayName)
+                        Text("·")
+                        Text(timeAgo(activity.completedAt))
                     }
+                    .font(Theme.font(12, .regular))
+                    .foregroundStyle(Theme.textSecondary)
                 }
 
-                Spacer()
-
-                Text("+\(post.xpAwarded) XP")
-                    .font(Theme.font(12))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Theme.accent)
-                    .clipShape(Capsule())
+                Spacer(minLength: 0)
             }
-            .padding(14)
-            .background(Theme.surface)
-            .clipShape(UnevenRoundedRectangle(
-                topLeadingRadius: 0, bottomLeadingRadius: 16,
-                bottomTrailingRadius: 16, topTrailingRadius: 0,
-                style: .continuous
-            ))
+            .padding(.vertical, 16)
         }
-        .shadow(color: .black.opacity(0.06), radius: 10, x: 0, y: 4)
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func activityLabel(_ activity: FriendActivity) -> String {
+        guard activity.categoryId == .focus, let seconds = activity.durationSeconds, seconds > 0 else {
+            return "a \(activity.categoryId.displayName) goal"
+        }
+        let minutes = max(1, seconds / 60)
+        return "a \(minutes)m Focus session"
+    }
+
+    /// Non-intrusive, text-only - progress photos stay exclusive to paid
+    /// Community Groups, this just points there for anyone who wants that.
+    private var communitiesHint: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles")
+                .font(Theme.font(12, .regular))
+            Text("Want to share progress photos with your community? Explore Communities.")
+                .font(Theme.font(12, .regular))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(Theme.textSecondary)
+        .padding(.top, 14)
+        .padding(.horizontal, 4)
     }
 
     private func timeAgo(_ iso: String) -> String {
@@ -204,14 +230,6 @@ struct LeaderboardView: View {
         if seconds < 3600 { return "\(seconds / 60)m ago" }
         if seconds < 86400 { return "\(seconds / 3600)h ago" }
         return "\(seconds / 86400)d ago"
-    }
-
-    private func loadFeed() async {
-        isFeedLoading = true
-        defer { isFeedLoading = false }
-        if let posts = try? await FeedAPI.shared.getFriendsFeed() {
-            feedPosts = posts
-        }
     }
 
     private func leaderboardRow(rank: Int, entry: LeaderboardEntry) -> some View {

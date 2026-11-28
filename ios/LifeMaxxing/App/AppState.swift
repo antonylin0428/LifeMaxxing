@@ -20,14 +20,6 @@ final class AppState {
     /// once per session from GET /me; `.unknown` until then.
     var onboardingServerStatus: OnboardingServerStatus = .unknown
 
-    /// The category picked on the pre-auth "what do you want to level up
-    /// first?" screen, held until there's an account to save it to.
-    ///
-    /// Deliberately in-memory only: it belongs to a not-yet-existent account,
-    /// so persisting it risks leaking a choice into whichever account signs in
-    /// next. Abandoning signup just drops it - no half-written state anywhere.
-    var pendingPrimaryFocus: CategoryId?
-
     /// Where RootView should be right now.
     func onboardingRoute(isVerificationPending: Bool) -> OnboardingRoute {
         OnboardingRouter.route(
@@ -54,4 +46,31 @@ final class AppState {
     // network reload. Populated from server data on load.
     var completedTodayIds: Set<CategoryId> = []
 
+    // Weak so registering a view model here never keeps it alive past its
+    // own view's lifetime - this list exists only to broadcast "clear now"
+    // at sign-out, it doesn't own anything.
+    private var sessionCaches: [WeakSessionCacheBox] = []
+
+    /// Each tab-root view model calls this once, from its own `.task`, so
+    /// AppState knows to clear it immediately the next time someone signs out.
+    @MainActor
+    func registerSessionCache(_ cache: SessionCacheClearable) {
+        sessionCaches.removeAll { $0.value == nil }
+        sessionCaches.append(WeakSessionCacheBox(value: cache))
+    }
+
+    /// The single place that fires on sign-out: clears every still-registered
+    /// view model's cached data right away, and marks any load already in
+    /// flight as stale so its result can never land under the next account.
+    @MainActor
+    func clearSessionCaches() {
+        for box in sessionCaches {
+            box.value?.clearSessionCache()
+        }
+        sessionCaches.removeAll { $0.value == nil }
+    }
+}
+
+private struct WeakSessionCacheBox {
+    weak var value: SessionCacheClearable?
 }

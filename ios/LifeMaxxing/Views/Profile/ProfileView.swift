@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ProfileView: View {
     @Environment(AuthViewModel.self) private var authViewModel
+    @Environment(AppState.self) private var appState
     @State private var viewModel = ProfileViewModel()
 
     @State private var selectedAchievement: Achievement?
@@ -34,7 +35,21 @@ struct ProfileView: View {
             }
             .refreshable { await viewModel.load() }
         }
-        .task { await viewModel.load() }
+        .task {
+            // See the matching comment in HomeView - registering here is
+            // what lets AppState.clearSessionCaches() reach this view model
+            // immediately on sign-out.
+            appState.registerSessionCache(viewModel)
+            await viewModel.load()
+        }
+        // See the matching comment in HomeView - all 4 tabs stay mounted at
+        // once, so .task never fires again just from switching tabs.
+        // Without this, switching accounts in the same app session (no
+        // relaunch) left this screen showing the previous account's profile.
+        .onChange(of: appState.isSignedIn) { _, isSignedIn in
+            guard isSignedIn else { return }
+            Task { await viewModel.load() }
+        }
         .navigationDestination(for: ShowMyCommunityList.self) { _ in
             MyCommunityListView()
         }

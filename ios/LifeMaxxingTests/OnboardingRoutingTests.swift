@@ -130,7 +130,8 @@ final class OnboardingStatusTests: XCTestCase {
     private func makeUser(
         totalXP: Int = 0,
         primaryFocus: String? = nil,
-        onboardingCompletedAt: String? = nil
+        onboardingCompletedAt: String? = nil,
+        shareActivityWithFriends: Bool? = nil
     ) -> User {
         User(
             username: "tester",
@@ -144,7 +145,8 @@ final class OnboardingStatusTests: XCTestCase {
             achievements: [],
             avatarUrl: nil,
             primaryFocus: primaryFocus,
-            onboardingCompletedAt: onboardingCompletedAt
+            onboardingCompletedAt: onboardingCompletedAt,
+            shareActivityWithFriends: shareActivityWithFriends
         )
     }
 
@@ -176,6 +178,16 @@ final class OnboardingStatusTests: XCTestCase {
     /// never trap or fail the whole profile.
     func testUnknownPrimaryFocusDegradesToNil() {
         XCTAssertNil(makeUser(primaryFocus: "QUANTUM_BASKET_WEAVING").primaryFocusCategory)
+    }
+
+    /// Absence of the field (nil, the server never having written it) must
+    /// read the same as an explicit true - see updateProfile/index.js's
+    /// "unset and true are equivalent" comment. Only an explicit false
+    /// opts someone out of the Friends Activity Feed.
+    func testSharesActivityDefaultsTrueWhenUnset() {
+        XCTAssertTrue(makeUser(shareActivityWithFriends: nil).sharesActivity)
+        XCTAssertTrue(makeUser(shareActivityWithFriends: true).sharesActivity)
+        XCTAssertFalse(makeUser(shareActivityWithFriends: false).sharesActivity)
     }
 }
 

@@ -34,8 +34,18 @@ struct User: Codable, Identifiable {
     /// nil means either a brand-new account or a legacy account that
     /// onboarded before the field existed - see OnboardingStatus.
     let onboardingCompletedAt: String?
+    /// Whether this account's completions show up in friends' Activity
+    /// Feed. nil means the attribute was never written server-side, which
+    /// is equivalent to true (see updateProfile/index.js) - read it through
+    /// `sharesActivity`, never this raw field, so that equivalence can't
+    /// be gotten wrong at a call site.
+    let shareActivityWithFriends: Bool?
 
     var primaryFocusCategory: CategoryId? {
         primaryFocus.flatMap(CategoryId.init(rawValue:))
+    }
+
+    var sharesActivity: Bool {
+        shareActivityWithFriends ?? true
     }
 }

@@ -70,6 +70,23 @@ struct CommunityGoal: Codable, Identifiable, Hashable {
         let metTarget: Bool?
         let completedAt: String
     }
+
+    /// A copy marked as completed today with this result - lets the
+    /// completion screen flip from the submit form to the "completed" state
+    /// the instant the server confirms a submission, without waiting on a
+    /// full goal-list refetch (which only happens the next time the
+    /// community/goal list screen itself reappears).
+    func completingToday(text: String?, hasPhoto: Bool, numericValue: Double?, metTarget: Bool?) -> CommunityGoal {
+        CommunityGoal(
+            goalId: goalId, name: name, description: description, icon: icon,
+            trackingType: trackingType, order: order, xpValue: xpValue,
+            targetValue: targetValue, unit: unit, direction: direction,
+            myCompletion: MyCompletion(
+                text: text, hasPhoto: hasPhoto, numericValue: numericValue,
+                metTarget: metTarget, completedAt: ISO8601DateFormatter().string(from: Date())
+            )
+        )
+    }
 }
 
 struct CommunityGoalCompletion: Codable, Identifiable {

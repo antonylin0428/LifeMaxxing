@@ -1,12 +1,15 @@
 'use strict';
 
-const { S3Client, GetObjectCommand } = require('@aws-sdk/client-s3');
-const { getSignedUrl } = require('@aws-sdk/s3-request-presigner');
+// Friends Activity Feed: text-only completion notifications ("Alex completed
+// Fitness"), never photos. This used to be a Fitness-only photo feed (see
+// git history) - the paid Community Groups feature (getCommunityFeed /
+// getCommunityGoalFeed, separate Lambdas and separate S3 prefix) is the only
+// place photos are shown now. Do not reintroduce photo URLs here.
+
 const { QueryCommand, BatchGetCommand } = require('@aws-sdk/lib-dynamodb');
 const { getUserSub, todayString, http, dynamo } = require('lifemaxxing-shared');
+const { parseDailyLogSK } = require('./parseDailyLogSK');
 
-const s3 = new S3Client({});
-const BUCKET = process.env.PHOTOS_BUCKET;
 const { ddb, TableNames } = dynamo;
 
 // Returns ISO date string N days before today (UTC)
@@ -24,95 +27,86 @@ exports.handler = async (event) => {
     return http.unauthorized('Missing or invalid identity claim');
   }
 
-  // 1. Get the user's friends
+  // 1. Get the user's friends. This is the only "whose data can I touch"
+  // list used anywhere below - there is no code path that accepts a
+  // client-supplied user id to scope a read.
   const friendshipsRes = await ddb.send(new QueryCommand({
     TableName: TableNames.FRIENDSHIPS,
     KeyConditionExpression: 'PK = :pk',
     ExpressionAttributeValues: { ':pk': `USER#${userSub}` },
   }));
-
   const friendSubs = (friendshipsRes.Items || []).map(item => item.SK.replace('FRIEND#', ''));
-  // Always include the current user's own posts in the feed.
   const allSubs = [...new Set([userSub, ...friendSubs])];
 
-  // 2. Query DailyLogs for each person's FITNESS entries in the last 7 days
-  const rangeStart = daysAgo(7);
-  const today = todayString();
-
-  const logQueries = allSubs.map(sub =>
-    ddb.send(new QueryCommand({
-      TableName: TableNames.DAILY_LOGS,
-      KeyConditionExpression: 'PK = :pk AND SK BETWEEN :start AND :end',
-      FilterExpression: 'attribute_exists(photoS3Key)',
-      ExpressionAttributeValues: {
-        ':pk': `USER#${sub}`,
-        ':start': `LOG#${rangeStart}#FITNESS`,
-        ':end': `LOG#${today}#FITNESS~`,
+  // 2. Profiles - needed for username display and the privacy filter below.
+  const profileKeys = allSubs.map(sub => ({ PK: `USER#${sub}`, SK: 'PROFILE' }));
+  const profileRes = await ddb.send(new BatchGetCommand({
+    RequestItems: {
+      [TableNames.USERS]: {
+        Keys: profileKeys,
+        ProjectionExpression: 'PK, username, shareActivityWithFriends',
       },
-    })).then(res => ({ sub, items: res.Items || [] }))
+    },
+  }));
+  const userMap = {};
+  for (const p of (profileRes.Responses?.[TableNames.USERS] || [])) {
+    userMap[p.PK] = p;
+  }
+
+  // Absence of the field means "sharing" (default-on, see updateProfile) -
+  // only an explicit false opts a person out, so existing accounts need no
+  // backfill migration. This only ever hides OTHERS' view of you - it never
+  // hides your own activity from your own feed.
+  const allowedSubs = allSubs.filter(sub =>
+    sub === userSub || userMap[`USER#${sub}`]?.shareActivityWithFriends !== false
   );
 
-  const logResults = await Promise.all(logQueries);
-  const posts = logResults.flatMap(({ sub, items }) =>
-    items.map(item => ({ sub, item }))
-  );
-
-  if (posts.length === 0) {
+  if (allowedSubs.length === 0) {
     return http.ok([]);
   }
 
-  // 3. BatchGet usernames + FITNESS streak for everyone who has posts
-  const uniqueSubs = [...new Set(posts.map(p => p.sub))];
-  const profileKeys = uniqueSubs.map(sub => ({ PK: `USER#${sub}`, SK: 'PROFILE' }));
-  const streakKeys = uniqueSubs.map(sub => ({ PK: `USER#${sub}`, SK: 'CATEGORY#FITNESS' }));
+  // 3. Every category (not just FITNESS - that was the old photo feed's
+  // scope) in the last 7 days. Each DailyLogs row is already a complete,
+  // idempotent "this exact completion happened once" record (that's what
+  // completeTask's conditional Put enforces), so it doubles as the activity
+  // log directly - no separate event table needed.
+  const rangeStart = daysAgo(7);
+  const today = todayString();
 
-  const [profileRes, streakRes] = await Promise.all([
-    ddb.send(new BatchGetCommand({
-      RequestItems: {
-        [TableNames.USERS]: {
-          Keys: profileKeys,
-          ProjectionExpression: 'PK, username, #r',
-          ExpressionAttributeNames: { '#r': 'rank' },
-        },
+  const logQueries = allowedSubs.map(sub =>
+    ddb.send(new QueryCommand({
+      TableName: TableNames.DAILY_LOGS,
+      KeyConditionExpression: 'PK = :pk AND SK BETWEEN :start AND :end',
+      ExpressionAttributeValues: {
+        ':pk': `USER#${sub}`,
+        ':start': `LOG#${rangeStart}`,
+        ':end': `LOG#${today}~`,
       },
-    })),
-    ddb.send(new BatchGetCommand({
-      RequestItems: {
-        [TableNames.CATEGORY_STATS]: {
-          Keys: streakKeys,
-          ProjectionExpression: 'PK, currentStreak',
-        },
-      },
-    })),
-  ]);
+    })).then(res => ({ sub, items: res.Items || [] }))
+  );
+  const logResults = await Promise.all(logQueries);
 
-  const userMap = {};
-  for (const u of (profileRes.Responses?.[TableNames.USERS] || [])) {
-    userMap[u.PK] = u;
-  }
-  const streakMap = {};
-  for (const s of (streakRes.Responses?.[TableNames.CATEGORY_STATS] || [])) {
-    streakMap[s.PK] = s.currentStreak || 0;
-  }
+  const activities = logResults.flatMap(({ sub, items }) =>
+    items.map(item => {
+      const { categoryId } = parseDailyLogSK(item.SK);
+      const u = userMap[`USER#${sub}`] || {};
+      return {
+        sub,
+        username: u.username || 'Unknown',
+        categoryId,
+        completedAt: item.completedAtServerTime,
+        // Only FOCUS sessions carry a duration - lets the feed say "25m
+        // Focus session" instead of just "Focus", when we have it. Older
+        // rows written before this field existed simply omit it.
+        ...(categoryId === 'FOCUS' && typeof item.durationSeconds === 'number'
+          ? { durationSeconds: item.durationSeconds }
+          : {}),
+      };
+    })
+  );
 
-  // 4. Generate pre-signed GET URLs (1 hour) and build response
-  const enriched = await Promise.all(posts.map(async ({ sub, item }) => {
-    const command = new GetObjectCommand({ Bucket: BUCKET, Key: item.photoS3Key });
-    const photoUrl = await getSignedUrl(s3, command, { expiresIn: 3600 });
-    const u = userMap[`USER#${sub}`] || {};
-    return {
-      s3Key: item.photoS3Key,
-      username: u.username || 'Unknown',
-      rank: u.rank || '',
-      currentStreak: streakMap[`USER#${sub}`] || 0,
-      xpAwarded: item.xpAwarded,
-      completedAt: item.completedAtServerTime,
-      photoUrl,
-    };
-  }));
+  // Newest first.
+  activities.sort((a, b) => b.completedAt.localeCompare(a.completedAt));
 
-  // Sort newest first
-  enriched.sort((a, b) => b.completedAt.localeCompare(a.completedAt));
-
-  return http.ok(enriched);
+  return http.ok(activities);
 };

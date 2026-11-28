@@ -17,7 +17,7 @@ enum CategoryId: String, Codable, CaseIterable, Identifiable, Hashable {
         case .fitness: return "Fitness"
         case .screenDiscipline: return "Screen Discipline"
         case .focus: return "Study / Work"
-        case .personalGoals: return "Personal Goals"
+        case .personalGoals: return "Personal Goal"
         case .reflection: return "Reflection"
         case .spiritual: return "Spiritual Journey"
         }

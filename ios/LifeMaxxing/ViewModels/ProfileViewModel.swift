@@ -3,25 +3,44 @@ import Observation
 
 @Observable
 @MainActor
-final class ProfileViewModel {
+final class ProfileViewModel: SessionCacheClearable {
     var user: User?
     var categories: [CategoryStat] = []
     var errorMessage: String?
     var isLoading = false
 
+    // See DashboardViewModel's matching property for why this exists - a
+    // load() superseded by clearSessionCache() must not write its result
+    // once its await returns.
+    private var generation = 0
+
     func load() async {
+        generation += 1
+        let myGeneration = generation
         isLoading = true
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if myGeneration == generation { isLoading = false } }
         do {
             async let userFetch = ProfileAPI.shared.getMe()
             async let categoriesFetch = ProfileAPI.shared.getCategories()
-            user = try await userFetch
-            categories = try await categoriesFetch
+            let fetchedUser = try await userFetch
+            let fetchedCategories = try await categoriesFetch
+            guard myGeneration == generation else { return }
+            user = fetchedUser
+            categories = fetchedCategories
         } catch {
             if error.isCancellation { return }
+            guard myGeneration == generation else { return }
             errorMessage = error.localizedDescription
         }
+    }
+
+    func clearSessionCache() {
+        generation += 1
+        user = nil
+        categories = []
+        errorMessage = nil
+        isLoading = false
     }
 
     #if DEBUG

@@ -11,6 +11,8 @@ enum HTTPMethod: String {
     case delete = "DELETE"
 }
 
+private struct ServerErrorBody: Decodable { let error: String }
+
 enum APIError: Error, LocalizedError {
     case unauthorized
     case server(statusCode: Int, message: String?)
@@ -84,7 +86,8 @@ struct APIClient {
             }
             throw APIError.unauthorized
         default:
-            let message = String(data: data, encoding: .utf8)
+            let message = (try? decoder.decode(ServerErrorBody.self, from: data).error)
+                ?? String(data: data, encoding: .utf8)
             throw APIError.server(statusCode: httpResponse.statusCode, message: message)
         }
     }

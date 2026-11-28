@@ -15,6 +15,7 @@ struct ProfileSettingsView: View {
                 VStack(spacing: 28) {
                     avatarSection
                     usernameSection
+                    privacySection
                     Spacer().frame(height: 4)
                     saveButton
                 }
@@ -205,6 +206,33 @@ struct ProfileSettingsView: View {
                     .font(Theme.font(13))
                     .foregroundStyle(Theme.textSecondary)
             }
+        }
+    }
+
+    // MARK: - Privacy
+
+    private var privacySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("PRIVACY")
+                .font(Theme.font(12))
+                .foregroundStyle(Theme.textSecondary)
+                .tracking(0.8)
+
+            Toggle(isOn: $viewModel.sharesActivity) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Share completions with friends")
+                        .font(Theme.font(15))
+                        .foregroundStyle(Theme.textPrimary)
+                    Text("Turning this off removes you from friends' Activity Feed.")
+                        .font(Theme.font(12))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .tint(Theme.accent)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .background(Theme.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
     }
 

@@ -21,6 +21,8 @@ struct UpdateProfileRequest: Encodable {
     /// Boolean intent only - the server stamps the actual completion
     /// timestamp, so the client can never forge or backdate it.
     let onboardingComplete: Bool?
+    /// Friends Activity Feed opt-out. Absent = leave unchanged.
+    let shareActivityWithFriends: Bool?
 }
 
 struct AvatarUploadUrlResponse: Decodable {
@@ -56,14 +58,16 @@ struct ProfileAPI {
         avatarKey: String? = nil,
         timezone: String? = nil,
         primaryFocus: CategoryId? = nil,
-        onboardingComplete: Bool? = nil
+        onboardingComplete: Bool? = nil,
+        shareActivityWithFriends: Bool? = nil
     ) async throws {
         let body = UpdateProfileRequest(
             username: username,
             avatarKey: avatarKey,
             timezone: timezone,
             primaryFocus: primaryFocus?.rawValue,
-            onboardingComplete: onboardingComplete
+            onboardingComplete: onboardingComplete,
+            shareActivityWithFriends: shareActivityWithFriends
         )
         let _: EmptyResponse = try await APIClient.shared.request(path: "/me/profile", method: .put, body: body)
     }

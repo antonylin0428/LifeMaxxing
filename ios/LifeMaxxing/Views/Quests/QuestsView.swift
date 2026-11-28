@@ -52,6 +52,10 @@ struct QuestsView: View {
             .refreshable { await viewModel.load() }
         }
         .task {
+            // See the matching comment in HomeView - registering here is
+            // what lets AppState.clearSessionCaches() reach this view model
+            // immediately on sign-out.
+            appState.registerSessionCache(viewModel)
             await viewModel.load()
             appState.completedTodayIds.formUnion(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
         }
@@ -76,6 +80,17 @@ struct QuestsView: View {
                     await viewModel.load()
                     appState.completedTodayIds.formUnion(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
                 }
+            }
+        }
+        // See the matching comment in HomeView - all 4 tabs stay mounted at
+        // once, so .onAppear never fires again just from switching tabs.
+        // Without this, switching accounts in the same app session (no
+        // relaunch) left this screen showing the previous account's data.
+        .onChange(of: appState.isSignedIn) { _, isSignedIn in
+            guard isSignedIn else { return }
+            Task {
+                await viewModel.load()
+                appState.completedTodayIds.formUnion(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
             }
         }
         .safeAreaInset(edge: .bottom) {

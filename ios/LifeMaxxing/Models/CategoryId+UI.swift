@@ -10,7 +10,10 @@ extension CategoryId {
         case .focus:
             return "Put in deep, focused work or study time. No distractions — just you and the task at hand."
         case .personalGoals:
-            return "Make meaningful progress on one of your personal goals. One step forward is all it takes."
+            // Only ever shown as empty-state copy (zero goals created yet) -
+            // once a goal exists, CategoryDetailView's personalGoals branch
+            // shows the real check-in list instead of this prompt card.
+            return "Create your first goal to start tracking progress toward it."
         case .reflection:
             return "Take time to journal, meditate, or reflect on your day. Clarity comes from slowing down."
         case .spiritual:

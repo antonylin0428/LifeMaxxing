@@ -8,13 +8,12 @@ import os
 /// a token, or user-written reflection text. Every property below is either
 /// a category identifier, a server-returned number, or a boolean.
 enum AnalyticsEvent {
-    case onboardingStarted
     case primaryFocusSelected(categoryId: CategoryId)
     case signupStarted(method: String)
     case signupCompleted(method: String)
     case emailVerificationCompleted
     case onboardingPreferencesViewed
-    case onboardingPreferencesSaved(primaryFocus: CategoryId?, reflectionEnabled: Bool, spiritualJourneyEnabled: Bool)
+    case onboardingPreferencesSaved(primaryFocus: CategoryId?, reflectionEnabled: Bool, spiritualJourneyEnabled: Bool, usernameCustomized: Bool)
     case homeFirstView
     case firstGoalStarted(categoryId: CategoryId)
     case firstGoalCompleted(categoryId: CategoryId)
@@ -22,7 +21,6 @@ enum AnalyticsEvent {
 
     var name: String {
         switch self {
-        case .onboardingStarted:            return "onboarding_started"
         case .primaryFocusSelected:         return "primary_focus_selected"
         case .signupStarted:                return "signup_started"
         case .signupCompleted:              return "signup_completed"
@@ -38,8 +36,7 @@ enum AnalyticsEvent {
 
     var properties: [String: String] {
         switch self {
-        case .onboardingStarted, .emailVerificationCompleted,
-             .onboardingPreferencesViewed, .homeFirstView:
+        case .emailVerificationCompleted, .onboardingPreferencesViewed, .homeFirstView:
             return [:]
         case let .primaryFocusSelected(categoryId),
              let .firstGoalStarted(categoryId),
@@ -47,11 +44,12 @@ enum AnalyticsEvent {
             return ["categoryId": categoryId.rawValue]
         case let .signupStarted(method), let .signupCompleted(method):
             return ["method": method]
-        case let .onboardingPreferencesSaved(primaryFocus, reflection, spiritual):
+        case let .onboardingPreferencesSaved(primaryFocus, reflection, spiritual, usernameCustomized):
             return [
                 "primaryFocus": primaryFocus?.rawValue ?? "none",
                 "reflectionEnabled": String(reflection),
                 "spiritualJourneyEnabled": String(spiritual),
+                "usernameCustomized": String(usernameCustomized),
             ]
         case let .firstXPReceived(categoryId, xpAwarded, resultingRank):
             return [

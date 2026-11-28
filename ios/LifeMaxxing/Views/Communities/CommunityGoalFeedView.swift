@@ -322,7 +322,10 @@ struct CommunityGoalFeedView: View {
                 .background(Theme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             } else {
-                VStack(spacing: 12) {
+                // Wider than before - once the note/polaroid treatment
+                // dropped its white card background, 12pt between entries
+                // read as cluttered with nothing to visually separate them.
+                VStack(spacing: 24) {
                     ForEach(viewModel.feedPosts) { post in
                         completionCard(post: post)
                     }
@@ -331,50 +334,26 @@ struct CommunityGoalFeedView: View {
         }
     }
 
+    @ViewBuilder
     private func completionCard(post: CommunityGoalCompletion) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if let photoUrl = post.photoUrl {
-                AsyncImage(url: URL(string: photoUrl)) { phase in
-                    switch phase {
-                    case .success(let img):
-                        img.resizable().scaledToFill()
-                            .frame(maxWidth: .infinity).frame(height: 200).clipped()
-                    default:
-                        Color(hex: "E8E8E4").frame(maxWidth: .infinity).frame(height: 200)
-                            .shimmer()
-                    }
-                }
-                .clipShape(UnevenRoundedRectangle(
-                    topLeadingRadius: 16, bottomLeadingRadius: 0,
-                    bottomTrailingRadius: 0, topTrailingRadius: 16, style: .continuous))
+        if let photoUrl = post.photoUrl {
+            // A picture turns the whole completion into a polaroid - photo
+            // up top with its own caption baked into the paper frame, the
+            // who/when meta sitting below it rather than inside a card.
+            VStack(alignment: .leading, spacing: 10) {
+                polaroid(photoUrl: photoUrl, caption: post.text)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                completionMetaRow(post: post)
             }
-
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 10) {
-                    userAvatar(post: post)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(post.isMe ? "You" : post.username)
-                                .font(Theme.font(15, .regular))
-                                .foregroundStyle(Theme.textPrimary)
-                            if post.isMe {
-                                Text("you")
-                                    .font(Theme.font(11))
-                                    .foregroundStyle(Theme.accentGreen)
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Theme.accentGreen.opacity(0.12))
-                                    .clipShape(Capsule())
-                            }
-                        }
-                        Text(timeAgo(post.completedAt))
-                            .font(Theme.font(12)).foregroundStyle(Theme.textSecondary)
-                    }
-                    Spacer()
-                }
-
+        } else {
+            // No photo - same pattern as the polaroid: the content (note or
+            // numeric badge) floats directly on the page first, with the
+            // who/when meta underneath, no card background behind either.
+            VStack(alignment: .leading, spacing: 10) {
                 // Numeric goals (e.g. "1 gallon of water") deliberately show
                 // only who completed it and when - no logged number, no
-                // checkmark/miss badge. Photo/text/both goals are unaffected.
+                // checkmark/miss badge. Text goals are unaffected (photo/both
+                // always have a photoUrl, so they never reach this branch).
                 if viewModel.goal.trackingType != .numeric, let value = post.numericValue {
                     HStack(spacing: 6) {
                         Image(systemName: (post.metTarget ?? true) ? "checkmark.circle.fill" : "xmark.circle.fill")
@@ -389,24 +368,86 @@ struct CommunityGoalFeedView: View {
                 }
 
                 if let text = post.text, !text.isEmpty {
-                    Text(text)
-                        .font(Theme.font(15))
+                    tornPaperNote(text: text)
+                }
+
+                completionMetaRow(post: post)
+            }
+        }
+    }
+
+    private func completionMetaRow(post: CommunityGoalCompletion) -> some View {
+        HStack(spacing: 10) {
+            userAvatar(post: post)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(post.username)
+                        .font(Theme.font(15, .regular))
                         .foregroundStyle(Theme.textPrimary)
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.surfaceSecondary)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    if post.isMe {
+                        Text("you")
+                            .font(Theme.font(11))
+                            .foregroundStyle(Theme.accentGreen)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Theme.accentGreen.opacity(0.12))
+                            .clipShape(Capsule())
+                    }
+                }
+                Text(timeAgo(post.completedAt))
+                    .font(Theme.font(12)).foregroundStyle(Theme.textSecondary)
+            }
+            Spacer()
+        }
+    }
+
+    /// A portrait photo in a tilted Polaroid frame, taped at the top, with
+    /// its caption living in the frame's own bottom margin - left-aligned
+    /// and starting right under the photo (not centered mid-strip) with a
+    /// short underline, like a quick handwritten note rather than a title.
+    private func polaroid(photoUrl: String, caption: String?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            AsyncImage(url: URL(string: photoUrl)) { phase in
+                switch phase {
+                case .success(let img):
+                    img.resizable().aspectRatio(4.0 / 5.0, contentMode: .fill)
+                default:
+                    Color(hex: "E8E8E4").aspectRatio(4.0 / 5.0, contentMode: .fill).shimmer()
                 }
             }
-            .padding(14)
-            .background(Theme.surface)
-            .clipShape(post.photoUrl != nil
-                ? UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 16,
-                                         bottomTrailingRadius: 16, topTrailingRadius: 0, style: .continuous)
-                : UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 16,
-                                         bottomTrailingRadius: 16, topTrailingRadius: 16, style: .continuous))
+            .clipped()
+            .padding(.horizontal, 18)
+            .padding(.top, 18)
+
+            VStack(alignment: .leading, spacing: 4) {
+                if let caption, !caption.isEmpty {
+                    Text(caption)
+                        .font(.custom("Georgia-Italic", size: 14))
+                        .italic()
+                        .foregroundStyle(Color(hex: "3A2E22"))
+                        .lineLimit(3)
+                    Rectangle()
+                        .fill(Color(hex: "3A2E22").opacity(0.35))
+                        .frame(width: 46, height: 1)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 40, alignment: .topLeading)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 24)
         }
-        .shadow(color: .black.opacity(0.06), radius: 10, x: 0, y: 4)
+        .frame(maxWidth: 300)
+        .background(Color(hex: "FAF6ED"))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.black.opacity(0.05), lineWidth: 0.5)
+        )
+        .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 6)
+        .rotationEffect(.degrees(-1.5))
+        .padding(.top, 6)
+        .overlay(alignment: .top) {
+            washiTape.offset(y: -5)
+        }
     }
 
     private func userAvatar(post: CommunityGoalCompletion) -> some View {
@@ -435,6 +476,44 @@ struct CommunityGoalFeedView: View {
         }
     }
 
+    // MARK: - Torn-paper note (completion comment)
+
+    /// The comment reads as a torn scrap of paper taped to the card below
+    /// it, rather than another flat rounded chip - a washi-tape strip
+    /// overlaps the seam above it so the two pieces read as physically
+    /// attached. `.background`/`.overlay` here (not a ZStack) so the paper
+    /// shape and tape are always sized and positioned relative to the
+    /// text's own final frame, whatever length the comment turns out to be.
+    private func tornPaperNote(text: String) -> some View {
+        Text(text)
+            .font(.custom("Georgia-Italic", size: 17))
+            .italic()
+            .foregroundStyle(Color(hex: "3A2E22"))
+            .padding(.horizontal, 18)
+            .padding(.vertical, 18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                TornPaperShape()
+                    .fill(Color(hex: "F3ECD9"))
+                    .shadow(color: .black.opacity(0.16), radius: 3, x: 0, y: 2)
+            )
+            .overlay(alignment: .top) {
+                washiTape
+                    .offset(y: -11)
+            }
+    }
+
+    private var washiTape: some View {
+        Rectangle()
+            .fill(Color(hex: "D1B583").opacity(0.6))
+            .frame(width: 68, height: 24)
+            .overlay(
+                Rectangle().strokeBorder(Color.white.opacity(0.3), lineWidth: 0.5)
+            )
+            .rotationEffect(.degrees(-3))
+            .shadow(color: .black.opacity(0.1), radius: 1, x: 0, y: 1)
+    }
+
     private func goalTrackingIcon(_ type: CommunityGoal.TrackingType) -> String {
         switch type {
         case .photo: return "camera.fill"
@@ -459,5 +538,41 @@ struct CommunityGoalFeedView: View {
         if s < 3600 { return "\(s / 60)m ago" }
         if s < 86400 { return "\(s / 3600)h ago" }
         return "\(s / 86400)d ago"
+    }
+}
+
+/// A deckle/torn-paper-edge rectangle - the top and bottom edges wobble
+/// instead of running straight, so a shape filled with this reads as a torn
+/// scrap of paper rather than just another flat rounded card. The wobble is
+/// a fixed sine pattern (not randomized), so it stays stable across re-renders
+/// instead of jittering every time the view redraws.
+private struct TornPaperShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width
+        let h = rect.height
+        let amplitude: CGFloat = 2.5
+        let step: CGFloat = 6
+
+        func edgeY(_ x: CGFloat, base: CGFloat, phase: CGFloat) -> CGFloat {
+            base
+                + sin(x / 9 + phase) * amplitude
+                + sin(x / 3.3 + phase * 1.7) * (amplitude * 0.4)
+        }
+
+        var path = Path()
+        path.move(to: CGPoint(x: 0, y: edgeY(0, base: 0, phase: 0)))
+        var x: CGFloat = 0
+        while x <= w {
+            path.addLine(to: CGPoint(x: x, y: edgeY(x, base: 0, phase: 0)))
+            x += step
+        }
+        path.addLine(to: CGPoint(x: w, y: edgeY(w, base: h, phase: 5)))
+        x = w
+        while x >= 0 {
+            path.addLine(to: CGPoint(x: x, y: edgeY(x, base: h, phase: 5)))
+            x -= step
+        }
+        path.closeSubpath()
+        return path
     }
 }
