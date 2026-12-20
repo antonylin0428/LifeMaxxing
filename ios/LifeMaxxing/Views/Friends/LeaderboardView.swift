@@ -70,6 +70,13 @@ struct LeaderboardView: View {
         .onChange(of: appState.completedTodayIds) { _, _ in
             Task { await viewModel.load() }
         }
+        // Separate from the onChange above: a community goal completion
+        // awards real XP but isn't one of the fixed categories
+        // completedTodayIds can represent, so it needs its own signal to
+        // keep rankings here from going stale too.
+        .onChange(of: appState.xpDidChange) { _, _ in
+            Task { await viewModel.load() }
+        }
         // Separate from the onChange above: completedTodayIds happening to
         // match between two accounts would mean that one never fires, so
         // switching accounts needs its own explicit, guaranteed trigger.

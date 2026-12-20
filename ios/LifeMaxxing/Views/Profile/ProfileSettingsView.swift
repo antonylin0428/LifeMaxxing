@@ -41,9 +41,12 @@ struct ProfileSettingsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { viewModel.load(from: user) }
         .onChange(of: selectedPhotoItem) { _, item in
+            guard let item else { return }
             Task {
-                if let data = try? await item?.loadTransferable(type: Data.self) {
+                if let data = try? await item.loadTransferable(type: Data.self) {
                     viewModel.applyPhoto(data)
+                } else {
+                    viewModel.saveError = "Couldn't load that photo. Please try another one."
                 }
             }
         }

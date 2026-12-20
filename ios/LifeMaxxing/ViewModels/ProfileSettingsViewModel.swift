@@ -76,7 +76,7 @@ final class ProfileSettingsViewModel {
         } catch {
             if case APIError.server(409, _) = error {
                 usernameError = "That username is already taken"
-            } else {
+            } else if !error.isCancellation {
                 saveError = error.localizedDescription
             }
         }

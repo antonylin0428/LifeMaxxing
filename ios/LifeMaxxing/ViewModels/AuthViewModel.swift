@@ -33,6 +33,7 @@ final class AuthViewModel {
             // Cognito's anti-enumeration error.
             await recoverPendingVerification(email: email, message: AuthServiceError.usernameAlreadyExists.errorDescription)
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -55,6 +56,7 @@ final class AuthViewModel {
             appState.isSignedIn = true
             await Self.syncTimezone()
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -75,6 +77,7 @@ final class AuthViewModel {
         do {
             try await AuthService.shared.resendConfirmationCode(email: email)
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -98,6 +101,7 @@ final class AuthViewModel {
             // back into Verify rather than leaving them stuck on Sign In.
             await recoverPendingVerification(email: email, message: AuthServiceError.userNotConfirmed.errorDescription)
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -133,6 +137,7 @@ final class AuthViewModel {
             // User backed out of the Apple/Google sheet - silently return to
             // Welcome, not an error to surface.
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -155,11 +160,19 @@ final class AuthViewModel {
             pendingVerificationEmail = email
             errorMessage = message
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     func signOut() async {
+        // A double-tap on a slow connection (or the .sessionExpired
+        // notification firing while a manual sign-out is already running)
+        // used to fire two concurrent Amplify sign-outs that could race
+        // each other's state-machine transitions.
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
         await AuthService.shared.signOut()
         // Clear all per-user local state so the next account starts clean.
         // clearSessionCaches() is the one centralized trigger for every
@@ -176,6 +189,7 @@ final class AuthViewModel {
         UserDefaults.standard.removeObject(forKey: "selectedCategoryIds")
         appState.localCategoryIds = CategoryId.allCases.filter { !$0.isOptional }
         appState.completedTodayIds = []
+        appState.cachedPersonalGoals = nil
         appState.isSignedIn = false
         appState.currentUsername = nil
         appState.hasCompletedOnboarding = false

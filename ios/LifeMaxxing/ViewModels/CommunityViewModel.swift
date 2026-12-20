@@ -68,6 +68,7 @@ final class CommunityViewModel {
             goals = (try? await CommunitiesAPI.shared.getCommunityGoals(id: communityId)) ?? []
             feedPosts = (try? await CommunitiesAPI.shared.getCommunityFeed(id: communityId)) ?? []
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -84,6 +85,7 @@ final class CommunityViewModel {
             // Refresh feed to show new/updated post
             feedPosts = try await CommunitiesAPI.shared.getCommunityFeed(id: communityId)
         } catch {
+            guard !error.isCancellation else { return }
             uploadError = error.localizedDescription
         }
     }
@@ -98,6 +100,7 @@ final class CommunityViewModel {
             try await CommunitiesAPI.shared.inviteFriend(friendSub, toCommunity: communityId)
             invitedFriendSubs.insert(friendSub)
         } catch {
+            guard !error.isCancellation else { return }
             inviteError = error.localizedDescription
         }
     }
@@ -148,6 +151,7 @@ final class MyCommunityListViewModel {
                 createdBy: "", createdByUsername: "", createdAt: "", memberCount: nil, inviteCode: nil
             )
         } catch {
+            guard !error.isCancellation else { return nil }
             joinByCodeError = error.localizedDescription
             return nil
         }
@@ -158,6 +162,7 @@ final class MyCommunityListViewModel {
             _ = try await CommunitiesAPI.shared.acceptCommunityInvite(invite.communityId)
             await load()
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -167,6 +172,7 @@ final class MyCommunityListViewModel {
             try await CommunitiesAPI.shared.declineCommunityInvite(invite.communityId)
             invites.removeAll { $0.id == invite.id }
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }

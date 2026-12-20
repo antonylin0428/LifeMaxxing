@@ -20,6 +20,8 @@ struct CategoryDetailView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var selectedPhotoData: Data?
     @State private var isUploading = false
+    @State private var showingCamera = false
+    @State private var showingLibraryPicker = false
     // Private history of the caller's own past check-in photos - nobody
     // else ever sees these (see getMyGymPhotos); the Friends Activity Feed
     // is text-only.
@@ -88,13 +90,35 @@ struct CategoryDetailView: View {
                 myGymPhotos = photos
             }
             if categoryId == .personalGoals {
+                // Same idea as `stat = initialStat` above: show whatever's
+                // already warm from AppState instantly, then let
+                // loadPersonalGoals() quietly refresh it in the background.
+                if let cached = appState.cachedPersonalGoals {
+                    personalGoals = cached
+                }
                 await loadPersonalGoals()
             }
         }
         .onChange(of: selectedPhotoItem) { _, item in
+            guard let item else { return }
             Task {
-                selectedPhotoData = try? await item?.loadTransferable(type: Data.self)
+                // A failed/nil load (an iCloud-only photo that didn't
+                // download, an unsupported format) used to leave the user
+                // tapping a photo that visibly does nothing - at least say
+                // so instead of silently swallowing it.
+                if let data = try? await item.loadTransferable(type: Data.self) {
+                    selectedPhotoData = data
+                } else {
+                    errorMessage = "Couldn't load that photo. Please try another one."
+                }
             }
+        }
+        .photosPicker(isPresented: $showingLibraryPicker, selection: $selectedPhotoItem, matching: .images)
+        .fullScreenCover(isPresented: $showingCamera) {
+            CameraPicker(isPresented: $showingCamera) { data in
+                selectedPhotoData = data
+            }
+            .ignoresSafeArea()
         }
         .sheet(isPresented: $showingCreateGoal) {
             CreateEditPersonalGoalSheet(goal: nil) { title, description in
@@ -115,6 +139,14 @@ struct CategoryDetailView: View {
             Analytics.shared.logOnce(.firstGoalStarted(categoryId: categoryId))
             guard categoryId == .focus else { return }
             focusTimer.tick()
+        }
+        // Mirrors every local mutation (create/update/check-in/undo/archive)
+        // into the shared cache immediately, not just the background
+        // refetch above - so popping back in after e.g. creating a goal
+        // shows it instantly instead of a stale cache for a moment.
+        .onChange(of: personalGoals) { _, goals in
+            guard categoryId == .personalGoals else { return }
+            appState.cachedPersonalGoals = goals
         }
         // Re-fires every time this screen comes back into view, including
         // after popping back from PersonalGoalDetailView - that's the one
@@ -292,56 +324,44 @@ struct CategoryDetailView: View {
     // MARK: - Fitness: Photo Card
 
     private var fitnessPhotoCard: some View {
-        VStack(spacing: 20) {
-            HStack {
-                Text("Gym Photo")
-                    .font(Theme.font(12))
-                    .foregroundStyle(Theme.textSecondary)
-                    .textCase(.uppercase)
-                    .tracking(0.8)
-                Spacer()
-                if selectedPhotoData != nil {
-                    PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                        Text("Retake")
-                            .font(Theme.font(14, .regular))
-                            .foregroundStyle(Theme.textSecondary)
-                    }
-                }
-            }
+        VStack(spacing: 10) {
+            // No card background behind this - the polaroid itself (the
+            // exact object this becomes once submitted) is the whole
+            // visual, floating directly on the page like it does in the
+            // community goal feed.
+            PolaroidPhotoFrame(
+                image: selectedPhotoData.flatMap { UIImage(data: $0) },
+                title: "Take a Gym Photo",
+                subtitle: "Show your workout or a pump pic — your friends will see it!",
+                action: openCamera
+            )
+            .frame(maxWidth: .infinity, alignment: .center)
 
-            if let data = selectedPhotoData, let uiImage = UIImage(data: data) {
-                Image(uiImage: uiImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 220)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            } else {
-                PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                    VStack(spacing: 14) {
-                        Image(systemName: "camera.fill")
-                            .font(Theme.font(37, .regular))
-                            .foregroundStyle(Theme.textSecondary)
-                        Text("Choose a Gym Photo")
-                            .font(Theme.font(16, .regular))
-                            .foregroundStyle(Theme.textSecondary)
-                        Text("Show your workout or a pump pic — your friends will see it!")
-                            .font(Theme.font(14))
-                            .foregroundStyle(Theme.textSecondary.opacity(0.7))
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 200)
-                    .background(Theme.background)
-                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                }
+            // Always available, not just after a photo's been taken - the
+            // camera is the default above, this is the escape hatch for
+            // picking an existing photo instead.
+            Button {
+                showingLibraryPicker = true
+            } label: {
+                Text("Choose from Library")
+                    .font(Theme.font(13, .regular))
+                    .foregroundStyle(Theme.textSecondary)
             }
         }
-        .padding(20)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.04), radius: 8, x: 0, y: 3)
+        .frame(maxWidth: .infinity)
         .padding(.horizontal, 20)
+    }
+
+    /// Camera first, matching how taking a gym photo actually happens in the
+    /// moment - but the Simulator (and any device with no camera) can't
+    /// show one at all, so this falls back to the library instead of
+    /// presenting a blank/broken sheet.
+    private func openCamera() {
+        if CameraPicker.isAvailable {
+            showingCamera = true
+        } else {
+            showingLibraryPicker = true
+        }
     }
 
     // MARK: - Fitness: Submit CTA
@@ -1110,6 +1130,7 @@ struct CategoryDetailView: View {
         defer { isLoadingPersonalGoals = false }
         if let goals = try? await PersonalGoalsAPI.shared.listGoals() {
             personalGoals = goals
+            appState.cachedPersonalGoals = goals
         }
     }
 

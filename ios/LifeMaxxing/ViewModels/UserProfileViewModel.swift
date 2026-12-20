@@ -25,6 +25,7 @@ final class UserProfileViewModel {
         do {
             profile = try await ProfileAPI.shared.getUserProfile(sub: sub)
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }

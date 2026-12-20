@@ -181,8 +181,15 @@ final class AuthService {
     /// the AuthError enum case index, since Swift bridges the error to NSError.
     private static func mapCognitoError(_ error: Error) -> Error {
         if error is AuthServiceError { return error }
+        if error.isCancellation { return error }
 
-        guard let authError = error as? AuthError else { return error }
+        // Not an AuthError at all - some non-Amplify error surfacing from
+        // deep in the plugin's call stack. Returning it unchanged would
+        // reintroduce the exact "error code N" bridging this function
+        // exists to prevent, just for a different underlying type.
+        guard let authError = error as? AuthError else {
+            return AuthServiceError.message("Something went wrong. Please try again.")
+        }
 
         switch authError {
         case .notAuthorized:
@@ -255,13 +262,26 @@ final class AuthService {
 
     /// The Access token (NOT the ID token) is what every API Gateway call
     /// must send as `Authorization: Bearer <token>`.
+    ///
+    /// Every request in the app goes through this, so unlike the other
+    /// methods here it used to skip mapCognitoError entirely - any raw
+    /// AuthError from a mid-transition session (exactly what signing out
+    /// and back in in quick succession produces) surfaced to the user as
+    /// Swift's bridged "...AuthError error N..." text instead of a real
+    /// message.
     func currentAccessToken() async throws -> String {
-        let session = try await Amplify.Auth.fetchAuthSession()
-        guard let cognitoSession = session as? AuthCognitoTokensProvider else {
-            throw AuthServiceError.noSession
+        do {
+            let session = try await Amplify.Auth.fetchAuthSession()
+            guard let cognitoSession = session as? AuthCognitoTokensProvider else {
+                throw AuthServiceError.noSession
+            }
+            let tokens = try cognitoSession.getCognitoTokens().get()
+            return tokens.accessToken
+        } catch let ownError as AuthServiceError {
+            throw ownError
+        } catch {
+            throw Self.mapCognitoError(error)
         }
-        let tokens = try cognitoSession.getCognitoTokens().get()
-        return tokens.accessToken
     }
 }
 

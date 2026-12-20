@@ -22,6 +22,7 @@ final class FriendsViewModel {
             received = pending.received
             sent = pending.sent
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }

@@ -46,6 +46,27 @@ final class AppState {
     // network reload. Populated from server data on load.
     var completedTodayIds: Set<CategoryId> = []
 
+    // Unlike every other category, Personal Goals has no "initialStat"
+    // equivalent handed to CategoryDetailView - without this, it refetched
+    // GET /me/goals from empty on every single visit, so the user felt a
+    // ~1s stall every time they tapped in while every other category (whose
+    // stats are already warm from the dashboard load) opened instantly.
+    // HomeView/QuestsView prefetch into this as soon as the dashboard loads;
+    // CategoryDetailView seeds from it synchronously, then still refreshes
+    // in the background so the cache (and the screen) stay correct.
+    var cachedPersonalGoals: [PersonalGoal]? = nil
+
+    // Bumped by every XP-awarding success anywhere in the app, including
+    // ones completedTodayIds structurally can't represent (a community
+    // goal isn't one of the fixed CategoryId cases). Home/Quests/
+    // Leaderboard/Profile all react to this changing by reloading - plain
+    // completedTodayIds-based reloads (the older, narrower mechanism some
+    // of these screens already had) only ever covered the app's own fixed
+    // categories, so a community goal completion could award real XP on
+    // the server while every one of these screens kept showing a stale
+    // totalXP until a manual pull-to-refresh.
+    var xpDidChange: Int = 0
+
     // Weak so registering a view model here never keeps it alive past its
     // own view's lifetime - this list exists only to broadcast "clear now"
     // at sign-out, it doesn't own anything.

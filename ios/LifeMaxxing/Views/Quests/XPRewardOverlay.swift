@@ -3,12 +3,11 @@ import SwiftUI
 /// Renders ONLY what the server returned from POST /tasks/complete -
 /// never a locally-guessed XP/streak/rank value.
 ///
-/// Two deliberately different treatments, chosen by `result.rankChanged`:
-/// a quick, no-chrome moment where the mascot visibly "eats" the XP number
-/// for an ordinary completion, versus a much bigger, card-framed celebration
-/// when the server says the user actually ranked up. The gap between the
-/// two is the point - most days should feel like a satisfying little tick,
-/// and the rare rank-up should feel earned.
+/// A rank-up always plays the same quick "mascot eats the XP" moment an
+/// ordinary completion gets first - the celebration isn't a replacement for
+/// that, it's what happens right after, once the everyday moment has had
+/// its beat. Keeps the two feeling like the same mascot on the same day,
+/// just one of those days turned out to be a big one.
 struct XPRewardOverlay: View {
     let result: CompleteTaskResult
     var onDismiss: () -> Void = {}
@@ -16,7 +15,6 @@ struct XPRewardOverlay: View {
     @State private var cardAppeared = false
     @State private var mascotAppeared = false
     @State private var badgeAppeared = false
-    @State private var displayedXP = 0
     @State private var glowPulse = false
     @State private var isDismissing = false
 
@@ -26,15 +24,25 @@ struct XPRewardOverlay: View {
     @State private var bitten = false
     @State private var labelAppeared = false
 
+    // Flips true only once the eat animation above has had its moment -
+    // see beginRankUpCelebration(). Until then, a rank-up completion looks
+    // identical to an everyday one.
+    @State private var showingRankUpCelebration = false
+
     private var isRankUp: Bool { result.rankChanged }
+    private var inCelebration: Bool { isRankUp && showingRankUpCelebration }
 
     var body: some View {
         ZStack {
-            Color.black.opacity(cardAppeared ? (isRankUp ? 0.5 : 0.25) : 0)
+            Color.black.opacity(cardAppeared ? (inCelebration ? 0.5 : 0.25) : 0)
                 .ignoresSafeArea()
 
+            if inCelebration {
+                ConfettiField()
+            }
+
             Group {
-                if isRankUp {
+                if inCelebration {
                     rankUpCard
                 } else {
                     normalContent
@@ -97,8 +105,6 @@ struct XPRewardOverlay: View {
                     .frame(width: glowPulse ? 150 : 125)
                     .blur(radius: 6)
 
-                SparkleField()
-
                 mascotView(size: 150)
                     .scaleEffect(mascotAppeared ? 1 : 0.3)
                     .opacity(mascotAppeared ? 1 : 0)
@@ -125,37 +131,7 @@ struct XPRewardOverlay: View {
             .clipShape(Capsule())
             .scaleEffect(badgeAppeared ? 1 : 0.6)
             .opacity(badgeAppeared ? 1 : 0)
-
-            VStack(spacing: 5) {
-                Text("+\(displayedXP) XP")
-                    .font(Theme.font(17, .semibold))
-                    .foregroundStyle(Theme.textPrimary)
-                    .contentTransition(.numericText())
-                HStack(spacing: 4) {
-                    Image(systemName: "flame.fill")
-                        .foregroundStyle(.orange)
-                        .font(Theme.font(12))
-                    Text("Streak: \(result.newStreak) days (\(String(format: "%.2f", result.newMultiplier))x)")
-                        .font(Theme.font(13))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            .opacity(badgeAppeared ? 1 : 0)
-
-            Text("Tap to continue")
-                .font(Theme.font(12))
-                .foregroundStyle(Theme.textSecondary)
-                .opacity(badgeAppeared ? 1 : 0)
         }
-        .padding(.horizontal, 32)
-        .padding(.top, 28)
-        .padding(.bottom, 24)
-        .frame(maxWidth: 340)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .shadow(color: .black.opacity(0.2), radius: 40, x: 0, y: 16)
-        .scaleEffect(cardAppeared ? 1 : 0.8)
-        .opacity(cardAppeared ? 1 : 0)
     }
 
     // MARK: - Mascot
@@ -182,31 +158,16 @@ struct XPRewardOverlay: View {
         withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
             cardAppeared = true
         }
-        UIImpactFeedbackGenerator(style: isRankUp ? .heavy : .light).impactOccurred()
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
 
-        withAnimation(.spring(response: 0.55, dampingFraction: 0.58).delay(isRankUp ? 0.15 : 0.08)) {
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.58).delay(0.08)) {
             mascotAppeared = true
         }
 
-        if isRankUp {
-            withAnimation(.easeOut(duration: 0.6).delay(0.05)) {
-                displayedXP = result.finalXPAwarded
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                UINotificationFeedbackGenerator().notificationOccurred(.success)
-            }
-            withAnimation(.spring(response: 0.45, dampingFraction: 0.62).delay(0.38)) {
-                badgeAppeared = true
-            }
-            withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true).delay(0.2)) {
-                glowPulse = true
-            }
-            return
-        }
-
-        // Normal completion: the mascot "eats" the number instead of a
-        // static counter - offer it, bite it, then settle into the small
-        // persistent readout.
+        // The mascot "eats" the number instead of a static counter - offer
+        // it, bite it, then settle into the small persistent readout. Plays
+        // identically whether or not this completion also ranked someone
+        // up - see beginRankUpCelebration() for what happens next in that case.
         withAnimation(.spring(response: 0.4, dampingFraction: 0.65).delay(0.25)) {
             numberOffered = true
         }
@@ -223,11 +184,44 @@ struct XPRewardOverlay: View {
                 labelAppeared = true
             }
         }
+
+        if isRankUp {
+            // Give the everyday moment its full beat before the bigger
+            // celebration takes over, rather than cutting it short.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                beginRankUpCelebration()
+            }
+            return
+        }
+
         // No tap required - this is a quick, everyday moment, not a card
         // someone needs to actively clear. Give just enough time to read
         // the number after it settles, then dismiss on its own.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.9) {
             dismiss()
+        }
+    }
+
+    /// Takes over right after the everyday eat animation settles - resets
+    /// the entrance flags so the mascot/badge animate in fresh at their
+    /// bigger rank-up size and position, rather than just popping in at
+    /// wherever the eat animation left them.
+    private func beginRankUpCelebration() {
+        mascotAppeared = false
+        showingRankUpCelebration = true
+
+        withAnimation(.spring(response: 0.55, dampingFraction: 0.58).delay(0.05)) {
+            mascotAppeared = true
+        }
+        UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+        }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.62).delay(0.38)) {
+            badgeAppeared = true
+        }
+        withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true).delay(0.2)) {
+            glowPulse = true
         }
     }
 
@@ -242,38 +236,67 @@ struct XPRewardOverlay: View {
     }
 }
 
-/// A small ring of soft sparkles that gently twinkle around the mascot
-/// during a rank-up - deliberately sparse and slow (not arcade confetti),
-/// matching the app's calm, ambient visual language even at its biggest
-/// celebratory moment.
-private struct SparkleField: View {
-    private let count = 10
-    @State private var animate = false
+/// A one-shot scatter of confetti pieces falling behind the rank-up
+/// celebration, filling the whole dimmed backdrop rather than just ringing
+/// the mascot - this is the one moment in the app meant to feel like an
+/// unambiguous, arcade-style celebration rather than the ambient/calm
+/// language everywhere else.
+private struct ConfettiField: View {
+    private let count = 26
+    private let colors: [Color] = [
+        Color(hex: "FFC95C"), Color(hex: "FFD37A"), Color(hex: "FFE07A"),
+        Color(hex: "E8916A"), Color(hex: "B5750A"), Color(hex: "FFB199"),
+    ]
 
     var body: some View {
-        ZStack {
-            ForEach(0..<count, id: \.self) { i in
-                let angle = (Double(i) / Double(count)) * 2 * .pi
-                let radius: CGFloat = 85 + CGFloat(i % 3) * 18
-                let isStar = i % 2 == 0
-                Image(systemName: isStar ? "sparkle" : "star.fill")
-                    .font(.system(size: i % 3 == 0 ? 15 : 10))
-                    .foregroundStyle(Color(hex: "FFC95C").opacity(0.85))
-                    .offset(
-                        x: CGFloat(cos(angle)) * radius,
-                        y: CGFloat(sin(angle)) * radius * 0.75 - (animate ? 12 : 0)
+        GeometryReader { geo in
+            ZStack {
+                ForEach(0..<count, id: \.self) { i in
+                    ConfettiPiece(
+                        index: i,
+                        containerSize: geo.size,
+                        color: colors[i % colors.count]
                     )
-                    .opacity(animate ? 0.95 : 0.2)
-                    .animation(
-                        .easeInOut(duration: 1.5 + Double(i % 4) * 0.25)
-                            .repeatForever(autoreverses: true)
-                            .delay(Double(i) * 0.09),
-                        value: animate
-                    )
+                }
             }
         }
         .allowsHitTesting(false)
-        .onAppear { animate = true }
+        .ignoresSafeArea()
+    }
+}
+
+private struct ConfettiPiece: View {
+    let index: Int
+    let containerSize: CGSize
+    let color: Color
+
+    @State private var fallen = false
+
+    private var startX: CGFloat {
+        containerSize.width * (CGFloat((index * 37) % 101) / 100)
+    }
+    private var drift: CGFloat { CGFloat((index % 9) - 4) * 18 }
+    private var pieceSize: CGSize {
+        CGSize(width: 6 + CGFloat(index % 4) * 2, height: 10 + CGFloat(index % 3) * 3)
+    }
+    private var duration: Double { 1.6 + Double(index % 5) * 0.25 }
+    private var delay: Double { Double(index % 8) * 0.05 }
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+            .fill(color.opacity(0.9))
+            .frame(width: pieceSize.width, height: pieceSize.height)
+            .rotationEffect(.degrees(fallen ? Double((index * 53) % 360) : 0))
+            .position(
+                x: startX + (fallen ? drift : 0),
+                y: fallen ? containerSize.height + 40 : -40
+            )
+            .opacity(fallen ? 0 : 1)
+            .onAppear {
+                withAnimation(.easeIn(duration: duration).delay(delay)) {
+                    fallen = true
+                }
+            }
     }
 }
 

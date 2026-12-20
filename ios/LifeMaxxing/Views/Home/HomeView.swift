@@ -56,6 +56,13 @@ struct HomeView: View {
             Analytics.shared.logOnce(.homeFirstView)
             await viewModel.load()
             appState.completedTodayIds = Set(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
+            // Fire-and-forget: warms appState.cachedPersonalGoals so that by
+            // the time someone actually taps into the category, it's
+            // already instant like every other category's dashboard-sourced
+            // stats are - see CategoryDetailView's use of this cache.
+            if appState.cachedPersonalGoals == nil {
+                Task { appState.cachedPersonalGoals = try? await PersonalGoalsAPI.shared.listGoals() }
+            }
         }
         .onAppear {
             if viewModel.user != nil {
@@ -76,6 +83,17 @@ struct HomeView: View {
         // an account switch, regardless of which tab happens to be mounted.
         .onChange(of: appState.isSignedIn) { _, isSignedIn in
             guard isSignedIn else { return }
+            Task {
+                await viewModel.load()
+                appState.completedTodayIds = Set(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
+            }
+        }
+        // Bumped by every XP-awarding success anywhere in the app, including
+        // community goal completions (not one of the fixed categories
+        // completedTodayIds above can represent) - without this, completing
+        // a community goal on another tab left this dashboard's totalXP
+        // stale until a manual pull-to-refresh.
+        .onChange(of: appState.xpDidChange) { _, _ in
             Task {
                 await viewModel.load()
                 appState.completedTodayIds = Set(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))

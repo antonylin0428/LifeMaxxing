@@ -42,6 +42,25 @@ struct ProfileView: View {
             appState.registerSessionCache(viewModel)
             await viewModel.load()
         }
+        // Same pattern as LeaderboardView: every completion path
+        // (CategoryDetailView's complete/submitFocusSession/submitWorkout/
+        // submitScreenTime) already marks appState.completedTodayIds right
+        // after a successful save, regardless of which tab it happened on -
+        // reacting to that single shared signal is what keeps this screen's
+        // XP/streak/rank from showing a stale snapshot from whenever it
+        // first loaded. Without this, completing something on Home while
+        // Profile sat mounted-but-unvisited in the background left Profile
+        // showing the old totalXP until a manual pull-to-refresh.
+        .onChange(of: appState.completedTodayIds) { _, _ in
+            Task { await viewModel.load() }
+        }
+        // Separate from the completedTodayIds trigger above: a community
+        // goal completion awards real XP but isn't one of the fixed
+        // categories completedTodayIds can represent, so it needs its own
+        // signal to keep this screen's totalXP from going stale too.
+        .onChange(of: appState.xpDidChange) { _, _ in
+            Task { await viewModel.load() }
+        }
         // See the matching comment in HomeView - all 4 tabs stay mounted at
         // once, so .task never fires again just from switching tabs.
         // Without this, switching accounts in the same app session (no
@@ -254,5 +273,6 @@ struct ProfileView: View {
                 .background(Color(hex: "FF4444").opacity(0.1))
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
+        .disabled(authViewModel.isLoading)
     }
 }

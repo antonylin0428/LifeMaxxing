@@ -61,6 +61,7 @@ final class CommunityGoalViewModel {
                 numericValue: numericValue, metTarget: lastResult?.metTarget)
             await loadFeed()
         } catch {
+            guard !error.isCancellation else { return }
             submitError = error.localizedDescription
         }
     }

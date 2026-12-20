@@ -73,6 +73,7 @@ final class CommunitySettingsViewModel {
             goals = updatedGoals.map { CommunityGoalDraft(from: $0) }
             saveSuccess = true
         } catch {
+            guard !error.isCancellation else { return }
             saveError = error.localizedDescription
         }
     }

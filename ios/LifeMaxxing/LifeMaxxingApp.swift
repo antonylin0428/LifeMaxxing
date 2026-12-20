@@ -19,6 +19,15 @@ struct LifeMaxxingApp: App {
             RootView()
                 .environment(appState)
                 .environment(authViewModel)
+                // Theme.swift is a fixed light palette with no dark-mode
+                // variants anywhere, but system-rendered controls (TextField/
+                // TextEditor text, in particular) still resolve to the
+                // device's actual appearance unless pinned - on a real
+                // device in Dark Mode that rendered typed text white on top
+                // of our light input boxes, invisible. Simulator runs during
+                // development stayed in Light Mode the whole time, which is
+                // why this never showed up until TestFlight.
+                .preferredColorScheme(.light)
         }
     }
 
@@ -96,11 +105,14 @@ struct RootView: View {
                 FocusTimerManager.shared.handleBackground()
             }
         }
+        // Reuses the exact same full cleanup as a manual Sign Out tap
+        // (clears every cached view model, focus/screen-time managers,
+        // category selection) - this used to only sign out of Cognito and
+        // flip isSignedIn, leaving every tab's cached XP/streaks/goals from
+        // the just-ended session sitting around to flash stale data the
+        // next time someone signs in, on whichever device hit this path.
         .onReceive(NotificationCenter.default.publisher(for: .sessionExpired)) { _ in
-            Task {
-                await AuthService.shared.signOut()
-                appState.isSignedIn = false
-            }
+            Task { await authViewModel.signOut() }
         }
     }
 

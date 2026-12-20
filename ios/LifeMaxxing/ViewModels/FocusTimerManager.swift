@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 
 struct FocusSession: Codable, Identifiable {
     var id: UUID = UUID()
@@ -30,7 +31,32 @@ final class FocusTimerManager {
     private var sessionStart: Date?
     private var currentSessionStartedAt: Date?
 
-    private init() { restore() }
+    // Tracks whether the device is currently locked. This flips true
+    // specifically when the SCREEN LOCKS (passcode engaged) - it does NOT
+    // flip just from this app going to the background for some other
+    // reason (home button, app switch) while the device stays unlocked.
+    // That's exactly the distinction handleBackground() below needs: keep
+    // the session running through a lock, pause it on a real app-switch.
+    private var isDeviceLocked = false
+    // Set the instant handleBackground() pauses for a reason OTHER than a
+    // already-known lock. The lock notification and scenePhase's own
+    // .background transition aren't Apple-guaranteed to arrive in a fixed
+    // order - if the lock notification arrives a beat after this pause
+    // already ran, this is what lets it undo that pause instead of
+    // stranding the session as paused for something that was actually a lock.
+    private var backgroundedAt: Date?
+
+    private init() {
+        restore()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataWillBecomeUnavailableNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in self?.handleDeviceLocking() }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in self?.isDeviceLocked = false }
+    }
 
     // MARK: - Computed
 
@@ -54,7 +80,35 @@ final class FocusTimerManager {
 
     func toggleTimer() { isRunning ? pause() : startSession() }
 
-    func handleBackground() { pause() }
+    /// Called when scenePhase goes to .background. Deliberately does NOT
+    /// pause if the device just locked (screen off, user stayed in this
+    /// app) - only a real app-switch/home-button backgrounding should stop
+    /// the clock. tick()'s own Date().timeIntervalSince(start) math already
+    /// accounts for the locked time correctly once the app's foreground
+    /// again, since sessionStart was never cleared through the lock.
+    func handleBackground() {
+        if isDeviceLocked || !UIApplication.shared.isProtectedDataAvailable {
+            return
+        }
+        backgroundedAt = Date()
+        pause()
+    }
+
+    /// Runs on protectedDataWillBecomeUnavailableNotification, which fires
+    /// specifically when the device locks - not from backgrounding for any
+    /// other reason. See backgroundedAt's doc comment for why this also
+    /// checks for (and undoes) a pause that just happened.
+    private func handleDeviceLocking() {
+        isDeviceLocked = true
+        if !isRunning, let pausedAt = backgroundedAt, Date().timeIntervalSince(pausedAt) < 1 {
+            // That pause a moment ago turned out to be a lock, not an
+            // app-switch - resume rather than leave the session stranded.
+            // Losing the sub-second gap between the pause and this
+            // notification arriving is an acceptable trade for a study timer.
+            startSession()
+        }
+        backgroundedAt = nil
+    }
 
     func startSession() {
         guard !isRunning else { return }

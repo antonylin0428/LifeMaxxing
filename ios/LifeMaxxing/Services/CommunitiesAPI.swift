@@ -139,13 +139,19 @@ struct CommunitiesAPI {
     }
 
     func uploadCommunityPhoto(_ data: Data, to uploadUrl: String) async throws {
-        guard let url = URL(string: uploadUrl) else { throw URLError(.badURL) }
+        // Deliberately APIError, not a raw URLError(.badURL/.badServerResponse) -
+        // those two cases aren't ones Foundation has a friendly canned
+        // string for, so they'd otherwise bridge to generic
+        // "NSURLErrorDomain error -1011"-style text.
+        guard let url = URL(string: uploadUrl) else {
+            throw APIError.server(statusCode: -1, message: "Couldn't upload your photo. Please try again.")
+        }
         var request = URLRequest(url: url)
         request.httpMethod = "PUT"
         request.setValue("image/jpeg", forHTTPHeaderField: "Content-Type")
         let (_, response) = try await URLSession.shared.upload(for: request, from: data)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw URLError(.badServerResponse)
+            throw APIError.server(statusCode: -1, message: "Couldn't upload your photo. Please check your connection and try again.")
         }
     }
 }

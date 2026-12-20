@@ -60,9 +60,12 @@ struct CommunityDetailView: View {
         .task { await viewModel.load() }
         .refreshable { await viewModel.load() }
         .onChange(of: selectedPhotoItem) { _, item in
+            guard let item else { return }
             Task {
-                if let data = try? await item?.loadTransferable(type: Data.self) {
+                if let data = try? await item.loadTransferable(type: Data.self) {
                     await viewModel.uploadPhoto(data)
+                } else {
+                    viewModel.errorMessage = "Couldn't load that photo. Please try another one."
                 }
             }
         }

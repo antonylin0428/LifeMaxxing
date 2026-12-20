@@ -25,6 +25,7 @@ final class CreateCommunityViewModel {
             errorMessage = "You don't have a community-creation credit available."
             needsPurchase = true
         } catch {
+            guard !error.isCancellation else { return }
             errorMessage = error.localizedDescription
         }
     }

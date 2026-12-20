@@ -58,6 +58,11 @@ struct QuestsView: View {
             appState.registerSessionCache(viewModel)
             await viewModel.load()
             appState.completedTodayIds.formUnion(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
+            // See the matching comment in HomeView - warms the cache
+            // CategoryDetailView reads so Personal Goals opens instantly.
+            if appState.cachedPersonalGoals == nil {
+                Task { appState.cachedPersonalGoals = try? await PersonalGoalsAPI.shared.listGoals() }
+            }
         }
         .navigationDestination(for: Community.self) { community in
             CommunityDetailView(communityId: community.communityId, initialName: community.name)
@@ -88,6 +93,15 @@ struct QuestsView: View {
         // relaunch) left this screen showing the previous account's data.
         .onChange(of: appState.isSignedIn) { _, isSignedIn in
             guard isSignedIn else { return }
+            Task {
+                await viewModel.load()
+                appState.completedTodayIds.formUnion(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
+            }
+        }
+        // Bumped by every XP-awarding success anywhere in the app, including
+        // community goal completions (not one of the fixed categories
+        // completedTodayIds above can represent).
+        .onChange(of: appState.xpDidChange) { _, _ in
             Task {
                 await viewModel.load()
                 appState.completedTodayIds.formUnion(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))

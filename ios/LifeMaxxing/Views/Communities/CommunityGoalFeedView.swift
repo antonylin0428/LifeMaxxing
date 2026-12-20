@@ -7,6 +7,7 @@ fileprivate func formatNumber(_ value: Double) -> String {
 
 struct CommunityGoalFeedView: View {
     let communityId: String
+    @Environment(AppState.self) private var appState
     @State private var viewModel: CommunityGoalViewModel
 
     // Completion form - inline on this screen (like the personal Fitness
@@ -18,6 +19,7 @@ struct CommunityGoalFeedView: View {
     @State private var selectedImageData: Data?
     @State private var selectedImage: UIImage?
     @State private var showPhotoPicker = false
+    @State private var showingCamera = false
 
     init(communityId: String, goal: CommunityGoal) {
         self.communityId = communityId
@@ -71,12 +73,42 @@ struct CommunityGoalFeedView: View {
         .task { await viewModel.loadFeed() }
         .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItem, matching: .images)
         .onChange(of: selectedPhotoItem) { _, item in
+            guard let item else { return }
             Task {
-                if let data = try? await item?.loadTransferable(type: Data.self) {
+                if let data = try? await item.loadTransferable(type: Data.self) {
                     selectedImageData = data
                     selectedImage = UIImage(data: data)
+                } else {
+                    viewModel.submitError = "Couldn't load that photo. Please try another one."
                 }
             }
+        }
+        .fullScreenCover(isPresented: $showingCamera) {
+            CameraPicker(isPresented: $showingCamera) { data in
+                selectedImageData = data
+                selectedImage = UIImage(data: data)
+            }
+            .ignoresSafeArea()
+        }
+        // A community goal completion awards real XP server-side, but it's
+        // not one of the fixed CategoryId cases completedTodayIds tracks -
+        // without this, Home/Quests/Leaderboard/Profile had no way to know
+        // this just happened and kept showing whatever totalXP they'd
+        // already loaded until a manual pull-to-refresh.
+        .onChange(of: viewModel.submitSuccess) { _, success in
+            guard success else { return }
+            appState.xpDidChange += 1
+        }
+    }
+
+    /// Camera first, matching how logging a goal in the moment actually
+    /// happens - falls back to the library on the Simulator or any device
+    /// with no camera, which would otherwise show a blank/broken sheet.
+    private func openCamera() {
+        if CameraPicker.isAvailable {
+            showingCamera = true
+        } else {
+            showPhotoPicker = true
         }
     }
 
@@ -143,47 +175,31 @@ struct CommunityGoalFeedView: View {
     // MARK: - Completion form
 
     private var photoSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Photo")
-                .font(Theme.font(14))
-                .foregroundStyle(Theme.textSecondary)
-                .textCase(.uppercase)
-                .tracking(0.6)
+        VStack(spacing: 10) {
+            // No card background behind this - the polaroid itself (the
+            // exact object this becomes once submitted, see
+            // completionCard's polaroid(photoUrl:caption:) below) is the
+            // whole visual, floating directly on the page.
+            PolaroidPhotoFrame(
+                image: selectedImage,
+                title: "Take a Photo",
+                showsConfirmedBorder: true,
+                action: openCamera
+            )
+            .frame(maxWidth: .infinity, alignment: .center)
 
+            // Always available, not just after a photo's been taken - the
+            // camera is the default above, this is the escape hatch for
+            // picking an existing photo instead.
             Button {
                 showPhotoPicker = true
             } label: {
-                if let image = selectedImage {
-                    Image(uiImage: image)
-                        .resizable().scaledToFill()
-                        .frame(maxWidth: .infinity).frame(height: 200).clipped()
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(Theme.accentGreen, lineWidth: 2)
-                        )
-                } else {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .fill(Theme.background)
-                            .frame(maxWidth: .infinity).frame(height: 200)
-                        VStack(spacing: 14) {
-                            Image(systemName: "camera.fill")
-                                .font(Theme.font(37, .regular))
-                                .foregroundStyle(Theme.textSecondary)
-                            Text("Choose a Photo")
-                                .font(Theme.font(16, .regular))
-                                .foregroundStyle(Theme.textSecondary)
-                        }
-                    }
-                }
+                Text("Choose from Library")
+                    .font(Theme.font(13, .regular))
+                    .foregroundStyle(Theme.textSecondary)
             }
-            .buttonStyle(.plain)
         }
-        .padding(16)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.04), radius: 8, x: 0, y: 3)
+        .frame(maxWidth: .infinity)
     }
 
     private var numericSection: some View {
@@ -503,16 +519,10 @@ struct CommunityGoalFeedView: View {
             }
     }
 
-    private var washiTape: some View {
-        Rectangle()
-            .fill(Color(hex: "D1B583").opacity(0.6))
-            .frame(width: 68, height: 24)
-            .overlay(
-                Rectangle().strokeBorder(Color.white.opacity(0.3), lineWidth: 0.5)
-            )
-            .rotationEffect(.degrees(-3))
-            .shadow(color: .black.opacity(0.1), radius: 1, x: 0, y: 1)
-    }
+    // Shared with PolaroidPhotoFrame's pre-submission skeleton (see
+    // DesignSystem.swift) so the tape can never visually drift between the
+    // two - this is the same tape, not a lookalike.
+    private var washiTape: some View { PolaroidWashiTape() }
 
     private func goalTrackingIcon(_ type: CommunityGoal.TrackingType) -> String {
         switch type {
