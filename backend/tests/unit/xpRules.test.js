@@ -5,7 +5,9 @@ const { test } = require('node:test');
 const {
   getMultiplierForStreak,
   calculateAwardedXP,
+  focusBaseXPForDuration,
   CATEGORIES,
+  MIN_FOCUS_SECONDS_FOR_XP,
 } = require('../../layers/shared/nodejs/node_modules/lifemaxxing-shared/xpRules');
 
 test('multiplier curve caps at 1.30x on day 7, never exceeds it', () => {
@@ -63,6 +65,31 @@ test('total daily cap truncates XP once the 125/day ceiling is hit, even under c
   });
   assert.equal(result.finalXPAwarded, 3);
   assert.equal(result.dailyCapApplied, true);
+});
+
+test('FOCUS sessions under the 30-minute minimum earn 0 XP, no matter how many are spammed', () => {
+  assert.equal(MIN_FOCUS_SECONDS_FOR_XP, 1800);
+  assert.equal(focusBaseXPForDuration(5), 0); // the reported 5-second farming exploit
+  assert.equal(focusBaseXPForDuration(599), 0);
+  assert.equal(focusBaseXPForDuration(1799), 0);
+
+  const result = calculateAwardedXP({
+    categoryId: CATEGORIES.FOCUS,
+    streakDaysAfterThisCompletion: 7, // even with the max multiplier...
+    categoryXPAlreadyToday: 0,
+    totalXPAlreadyToday: 0,
+    durationSeconds: 5,
+  });
+  assert.equal(result.baseXP, 0);
+  assert.equal(result.finalXPAwarded, 0); // ...a trivially short session is still worth nothing
+});
+
+test('FOCUS sessions at or above the 30-minute minimum earn the existing time-tiered XP', () => {
+  assert.equal(focusBaseXPForDuration(1800), 20); // exactly 30 min
+  assert.equal(focusBaseXPForDuration(59 * 60), 20);
+  assert.equal(focusBaseXPForDuration(60 * 60), 30);
+  assert.equal(focusBaseXPForDuration(90 * 60), 40);
+  assert.equal(focusBaseXPForDuration(120 * 60), 50);
 });
 
 test('unknown category is rejected rather than silently awarding XP', () => {

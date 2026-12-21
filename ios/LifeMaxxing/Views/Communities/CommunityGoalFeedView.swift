@@ -7,7 +7,6 @@ fileprivate func formatNumber(_ value: Double) -> String {
 
 struct CommunityGoalFeedView: View {
     let communityId: String
-    @Environment(AppState.self) private var appState
     @State private var viewModel: CommunityGoalViewModel
 
     // Completion form - inline on this screen (like the personal Fitness
@@ -20,6 +19,7 @@ struct CommunityGoalFeedView: View {
     @State private var selectedImage: UIImage?
     @State private var showPhotoPicker = false
     @State private var showingCamera = false
+    @State private var xpFlyoutAmount: Int?
 
     init(communityId: String, goal: CommunityGoal) {
         self.communityId = communityId
@@ -90,14 +90,19 @@ struct CommunityGoalFeedView: View {
             }
             .ignoresSafeArea()
         }
-        // A community goal completion awards real XP server-side, but it's
-        // not one of the fixed CategoryId cases completedTodayIds tracks -
-        // without this, Home/Quests/Leaderboard/Profile had no way to know
-        // this just happened and kept showing whatever totalXP they'd
-        // already loaded until a manual pull-to-refresh.
+        // Community XP lives in a separate pool from the app's main totalXP
+        // (communityXP on the community membership row, not UsersTable) -
+        // it never affects rank, so this deliberately isn't the mascot/
+        // confetti treatment from a real completion, just a quick number
+        // flying off to the corner.
         .onChange(of: viewModel.submitSuccess) { _, success in
-            guard success else { return }
-            appState.xpDidChange += 1
+            guard success, let xp = viewModel.lastResult?.xpAwarded, xp > 0 else { return }
+            xpFlyoutAmount = xp
+        }
+        .overlay {
+            if let amount = xpFlyoutAmount {
+                CommunityXPFlyout(amount: amount) { xpFlyoutAmount = nil }
+            }
         }
     }
 
@@ -393,7 +398,7 @@ struct CommunityGoalFeedView: View {
     }
 
     private func completionMetaRow(post: CommunityGoalCompletion) -> some View {
-        HStack(spacing: 10) {
+        let rowContent = HStack(spacing: 10) {
             userAvatar(post: post)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -413,6 +418,21 @@ struct CommunityGoalFeedView: View {
                     .font(Theme.font(12)).foregroundStyle(Theme.textSecondary)
             }
             Spacer()
+        }
+
+        // Same tap-to-profile pattern as the community leaderboard row
+        // (CommunityDetailView.leaderboardRow) - resolves against
+        // UserProfileNavigationTarget's existing .navigationDestination,
+        // registered up at the tab root, not locally in this file.
+        if post.isMe {
+            return AnyView(rowContent)
+        } else {
+            return AnyView(
+                NavigationLink(value: UserProfileNavigationTarget(sub: post.userSub, initialUsername: post.username)) {
+                    rowContent
+                }
+                .buttonStyle(.plain)
+            )
         }
     }
 

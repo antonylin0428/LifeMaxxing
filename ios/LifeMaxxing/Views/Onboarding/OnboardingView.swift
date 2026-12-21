@@ -146,7 +146,22 @@ struct OnboardingView: View {
 
     private var startingFocusSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "Starting Focus")
+            HStack(spacing: 8) {
+                SectionHeader(title: "Starting Focus")
+                // Continue stays disabled until one of these is picked, but
+                // that gate lives entirely below the fold next to the
+                // username field - without this, a dimmed Continue button
+                // still gives no clue what it's waiting on.
+                Text("REQUIRED")
+                    .font(Theme.font(11, .semibold))
+                    .foregroundStyle(selectedFocus == nil ? Color(hex: "FF4444") : Theme.textSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(
+                        Capsule().fill((selectedFocus == nil ? Color(hex: "FF4444") : Theme.textSecondary).opacity(0.12))
+                    )
+                    .animation(.easeInOut(duration: 0.2), value: selectedFocus)
+            }
             Text("What do you want to level up first? Pick one.")
                 .font(Theme.font(13))
                 .foregroundStyle(Theme.textSecondary)

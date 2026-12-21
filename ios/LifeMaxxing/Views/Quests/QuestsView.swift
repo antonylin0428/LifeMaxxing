@@ -98,15 +98,6 @@ struct QuestsView: View {
                 appState.completedTodayIds.formUnion(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
             }
         }
-        // Bumped by every XP-awarding success anywhere in the app, including
-        // community goal completions (not one of the fixed categories
-        // completedTodayIds above can represent).
-        .onChange(of: appState.xpDidChange) { _, _ in
-            Task {
-                await viewModel.load()
-                appState.completedTodayIds.formUnion(viewModel.categories.filter { viewModel.isCompletedToday($0) }.map(\.categoryId))
-            }
-        }
         .safeAreaInset(edge: .bottom) {
             if let error = viewModel.errorMessage {
                 ErrorBanner(message: error)

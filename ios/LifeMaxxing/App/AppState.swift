@@ -56,17 +56,6 @@ final class AppState {
     // in the background so the cache (and the screen) stay correct.
     var cachedPersonalGoals: [PersonalGoal]? = nil
 
-    // Bumped by every XP-awarding success anywhere in the app, including
-    // ones completedTodayIds structurally can't represent (a community
-    // goal isn't one of the fixed CategoryId cases). Home/Quests/
-    // Leaderboard/Profile all react to this changing by reloading - plain
-    // completedTodayIds-based reloads (the older, narrower mechanism some
-    // of these screens already had) only ever covered the app's own fixed
-    // categories, so a community goal completion could award real XP on
-    // the server while every one of these screens kept showing a stale
-    // totalXP until a manual pull-to-refresh.
-    var xpDidChange: Int = 0
-
     // Weak so registering a view model here never keeps it alive past its
     // own view's lifetime - this list exists only to broadcast "clear now"
     // at sign-out, it doesn't own anything.

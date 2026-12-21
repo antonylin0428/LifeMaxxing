@@ -62,6 +62,14 @@ final class FocusTimerManager {
 
     var hasTime: Bool { displaySeconds > 0 }
 
+    // Mirrors MIN_FOCUS_SECONDS_FOR_XP in backend/.../lifemaxxing-shared/
+    // xpRules.js - sessions shorter than this earn 0 XP server-side, to stop
+    // spamming trivially short sessions (e.g. 5 seconds, repeated) for free
+    // XP. Keep these two values in sync.
+    static let minimumSecondsForXP: TimeInterval = 30 * 60
+
+    var meetsMinimumDuration: Bool { displaySeconds >= Self.minimumSecondsForXP }
+
     var totalSecondsToday: TimeInterval {
         sessions.reduce(0) { $0 + $1.seconds } + displaySeconds
     }

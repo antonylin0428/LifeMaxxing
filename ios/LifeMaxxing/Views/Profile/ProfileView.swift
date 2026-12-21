@@ -54,13 +54,6 @@ struct ProfileView: View {
         .onChange(of: appState.completedTodayIds) { _, _ in
             Task { await viewModel.load() }
         }
-        // Separate from the completedTodayIds trigger above: a community
-        // goal completion awards real XP but isn't one of the fixed
-        // categories completedTodayIds can represent, so it needs its own
-        // signal to keep this screen's totalXP from going stale too.
-        .onChange(of: appState.xpDidChange) { _, _ in
-            Task { await viewModel.load() }
-        }
         // See the matching comment in HomeView - all 4 tabs stay mounted at
         // once, so .task never fires again just from switching tabs.
         // Without this, switching accounts in the same app session (no

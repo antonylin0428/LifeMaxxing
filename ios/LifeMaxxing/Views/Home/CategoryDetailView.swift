@@ -506,6 +506,11 @@ struct CategoryDetailView: View {
                     .font(Theme.font(13))
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)
+            } else if !focusTimer.meetsMinimumDuration {
+                Text("Sessions need at least 30 min to earn XP.")
+                    .font(Theme.font(13))
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
             }
         }
         .padding(20)
@@ -555,6 +560,12 @@ struct CategoryDetailView: View {
                         }
                         .buttonStyle(PrimaryButtonStyle())
                         .disabled(isCompleting)
+
+                        if !focusTimer.meetsMinimumDuration {
+                            Text("Keep going — sessions need at least 30 min to earn XP")
+                                .font(Theme.font(13))
+                                .foregroundStyle(Theme.textSecondary)
+                        }
                     }
                 }
                 .padding(.horizontal, 20)
@@ -579,6 +590,10 @@ struct CategoryDetailView: View {
 
                     if !focusTimer.hasTime {
                         Text("Start a session above to log your study time")
+                            .font(Theme.font(13))
+                            .foregroundStyle(Theme.textSecondary)
+                    } else if !focusTimer.meetsMinimumDuration {
+                        Text("Keep going — sessions need at least 30 min to earn XP")
                             .font(Theme.font(13))
                             .foregroundStyle(Theme.textSecondary)
                     }
@@ -1061,8 +1076,15 @@ struct CategoryDetailView: View {
         defer { isCompleting = false }
         do {
             let duration = Int(focusTimer.accumulatedSeconds)
-            reward = try await TasksAPI.shared.completeTask(categoryId: categoryId, durationSeconds: duration)
-            focusTimer.markSubmitted(xpEarned: reward?.finalXPAwarded ?? 0)
+            let result = try await TasksAPI.shared.completeTask(categoryId: categoryId, durationSeconds: duration)
+            focusTimer.markSubmitted(xpEarned: result.finalXPAwarded)
+            // Sessions under the 30-minute minimum are intentionally worth 0
+            // XP (see MIN_FOCUS_SECONDS_FOR_XP in xpRules.js) - skip the
+            // celebratory XPRewardOverlay for those, since a "+0 XP" popup
+            // would read as broken rather than as "no reward yet".
+            if result.finalXPAwarded > 0 {
+                reward = result
+            }
             appState.completedTodayIds.insert(categoryId)
             if let fresh = try? await ProfileAPI.shared.getCategories()
                 .first(where: { $0.categoryId == categoryId }) {

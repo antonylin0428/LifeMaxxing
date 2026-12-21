@@ -3,6 +3,8 @@ import SwiftUI
 // MARK: - Button Styles
 
 struct PrimaryButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         Capsule()
             .fill(configuration.isPressed ? Theme.accent.opacity(0.85) : Theme.ink)
@@ -13,8 +15,13 @@ struct PrimaryButtonStyle: ButtonStyle {
                     .foregroundStyle(.white)
             )
             .frame(maxWidth: .infinity)
+            // Without this, a .disabled() button looks pixel-identical to an
+            // enabled one - taps silently do nothing with no visual cue why,
+            // which read as the button being broken rather than gated.
+            .opacity(isEnabled ? 1 : 0.4)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.spring(response: 0.2), value: configuration.isPressed)
+            .animation(.easeInOut(duration: 0.2), value: isEnabled)
     }
 }
 
@@ -258,5 +265,49 @@ struct SectionHeader: View {
         Text(title)
             .font(Theme.font(16))
             .foregroundStyle(Theme.textPrimary)
+    }
+}
+
+// MARK: - Community XP Flyout
+
+/// A quick, chrome-free "+N XP" number that darts from the middle of the
+/// screen straight to the bottom-left corner, then disappears - the
+/// community-XP equivalent of XPRewardOverlay's mascot-eats-the-XP moment,
+/// deliberately much simpler and visually distinct from it. Community XP
+/// lives in its own pool (communityXP on the community membership row)
+/// separate from the app's main totalXP/rank, so this intentionally never
+/// reuses the mascot/confetti treatment real completions get - nothing
+/// here should read as "you ranked up."
+struct CommunityXPFlyout: View {
+    let amount: Int
+    var onComplete: () -> Void = {}
+
+    @State private var animate = false
+
+    var body: some View {
+        GeometryReader { geo in
+            // Same color as the normal-completion "+XP" label on the main
+            // page (XPRewardOverlay.normalContent), sized closer to that
+            // moment's bigger floating number instead - no capsule, no
+            // background, no fade/shrink, just the number staying fully
+            // visible until it reaches the corner and is gone.
+            Text("+\(amount) XP")
+                .font(Theme.font(28, .bold))
+                .foregroundStyle(Theme.textPrimary)
+                .position(
+                    x: animate ? 30 : geo.size.width / 2,
+                    y: animate ? geo.size.height - 40 : geo.size.height / 2
+                )
+                .onAppear {
+                    withAnimation(.easeOut(duration: 0.5)) {
+                        animate = true
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.52) {
+                        onComplete()
+                    }
+                }
+        }
+        .allowsHitTesting(false)
+        .ignoresSafeArea()
     }
 }
