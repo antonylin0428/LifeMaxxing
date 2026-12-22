@@ -20,11 +20,15 @@ A full architecture/roadmap writeup (DynamoDB schema rationale, API route table,
 node --test tests/unit/*.test.js   # run all unit tests (npm test does the same)
 sam validate --region us-east-1    # lint/validate template.yaml
 sam build                          # build all Lambdas + the shared layer
-sam deploy --guided                # first deploy (creates real, billable AWS resources)
 sam local invoke CompleteTaskFunction -e events/completeTask.json   # invoke one function locally
+
+./scripts/deploy-dev.sh            # deploy to lifemaxxing-backend-dev (no extra confirmation)
+./scripts/deploy-prod.sh           # deploy to lifemaxxing-backend (PRODUCTION) - requires typed confirmation; only with explicit authorization from the project owner
 ```
 
 Run a single test file: `node --test tests/unit/xpRules.test.js`. Tests use Node's built-in `node:test`/`node:assert` — no test framework dependency.
+
+See "Environment separation (dev vs prod)" below before running either deploy script or touching `template.yaml`/`samconfig.toml`/Cognito/auth code.
 
 ### iOS (`ios/`)
 
@@ -68,11 +72,31 @@ Friends leaderboard is **derived live** (Friendships `Query` + Users `BatchGetIt
 
 ### iOS layout
 
-MVVM. `App/` (AppState + Constants — Constants.swift holds `REPLACE_ME` placeholders for the API base URL and Cognito IDs that get filled in after `sam deploy`), `Models/` (Codable structs mirroring Lambda JSON responses 1:1), `Views/` (grouped by feature: Onboarding, CategorySetup, Home, Profile, Friends), `ViewModels/` (`@Observable` classes owning networking + state), `Services/` (`AuthService` wraps Amplify Swift for Cognito SRP auth — don't hand-roll SRP; `APIClient` is the single place that attaches the Cognito **Access token** (not ID token) as `Authorization: Bearer`; `TasksAPI`/`ProfileAPI`/`FriendsAPI` are thin per-domain wrappers over `APIClient`).
+MVVM. `App/` (AppState + Constants — `Constants.swift` branches every backend-facing value on `#if DEBUG`/`#else` between the dev and prod stacks' real `sam deploy` outputs; see "Environment separation" below), `Models/` (Codable structs mirroring Lambda JSON responses 1:1), `Views/` (grouped by feature: Onboarding, CategorySetup, Home, Profile, Friends), `ViewModels/` (`@Observable` classes owning networking + state), `Services/` (`AuthService` wraps Amplify Swift for Cognito SRP auth — don't hand-roll SRP; `APIClient` is the single place that attaches the Cognito **Access token** (not ID token) as `Authorization: Bearer`; `TasksAPI`/`ProfileAPI`/`FriendsAPI` are thin per-domain wrappers over `APIClient`).
 
 UI must only ever render XP/streak/rank values that came back in a decoded server response (e.g. `CompleteTaskResult`) — never compute or guess them client-side, matching the backend security model above.
 
 `AuthService.configure()` builds the Amplify `AuthCategoryConfiguration` programmatically from `Constants` (no `amplifyconfiguration.json` file) — if you add Amplify plugins/config, keep building nested `JSONValue` literals via an explicit intermediate `let` with a type annotation; inlining them deeply nested directly as a function argument fails Swift's type inference (`JSONValue` vs `Any` ambiguity).
+
+### Environment separation (dev vs prod)
+
+Two independent CloudFormation stacks exist in the same AWS account, from one parameterized `template.yaml` (no forked backend codebase): `lifemaxxing-backend` (production, real users) and `lifemaxxing-backend-dev` (empty, disposable). Isolation is structural, not just convention — separate Cognito User Pools, separate DynamoDB tables, separate API Gateway endpoint, separate S3 bucket, separate CloudWatch log groups, separate EventBridge-scheduled jobs (each only ever references its own stack's table ARNs). `template.yaml`'s `EnvironmentName` parameter (default `prod`) plus its `IsProd` condition is what the dev stack's resources key off of — see the `!If [IsProd, ...]` pattern on `CognitoUserPoolDomain`/`CognitoUserPool.UserPoolName`/`SharedLayer.LayerName` and the `CognitoHostedUIDomain` output. Any future property you make environment-dependent must follow the same pattern: the `IsProd` branch's evaluated value must stay byte-identical to today's literal, so a prod deploy of an updated template is guaranteed a no-op diff on that resource — never risk a `Replacement: True` on `CognitoUserPool` (would orphan/delete every real user's account).
+
+**Standing rules — follow for all backend/infra/auth work from here on:**
+- All new features, bug fixes, and experimental backend changes get deployed to `lifemaxxing-backend-dev` first. Never deploy to production without the project owner's explicit authorization for that specific deploy.
+- Never modify, delete, or copy production user data for development purposes. Dev starts empty and stays empty of real user data by construction — don't backfill it from prod.
+- Debug iOS builds must use the dev stack's values; Release/TestFlight builds must use prod's. This is enforced today by `Constants.swift`'s `#if DEBUG`/`#else` split — don't introduce a second place that hardcodes a base URL/Cognito ID outside it.
+- Whenever you modify `template.yaml`, `samconfig.toml`, or any Cognito/auth-related code, verify environment isolation didn't regress before considering the change done: confirm dev's and prod's table names/Cognito pool IDs/API URLs are still distinct, and that no resource lost its `!If [IsProd, ...]` branch.
+- Test backend changes in dev (`./scripts/deploy-dev.sh`, then exercise the routes) before promoting the same change to prod.
+
+**Deployment commands:**
+```bash
+./scripts/deploy-dev.sh      # sam deploy --config-env dev - frictionless, iterate freely
+./scripts/deploy-prod.sh     # sam deploy (default profile) - requires typing a confirmation phrase first
+```
+Both wrap the underlying `sam deploy` / `sam deploy --config-env dev` (still usable directly if needed) with explicit, unmistakably-named entry points so "which environment am I about to hit" is never ambiguous. `deploy-prod.sh` is the deliberate friction point for the "never deploy to prod without explicit authorization" rule above — don't remove its confirmation prompt or add a flag that skips it non-interactively.
+
+**Cost posture for dev**: on-demand billing everywhere (same as prod), no provisioned capacity, no NAT gateway. Dev's CloudWatch log retention is set via `./scripts/set-dev-log-retention.sh` (14 days) rather than template-managed `AWS::Logs::LogGroup` resources, to keep the template diff with prod minimal — re-run that script after deploying any *new* Lambda function to dev (a fresh function's log group starts at "never expire" until the script runs once against it). Dev's two scheduled jobs (`DailyMaintenanceFunction`/`WeeklyMaintenanceFunction`) only ever scan dev's own (normally-empty) tables, so they cost near-zero regardless of how long dev sits idle.
 
 ### SwiftUI navigation: never `NavigationLink(destination:)`, and watch where `navigationDestination(for:)` lives
 

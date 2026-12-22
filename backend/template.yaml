@@ -3,6 +3,16 @@ Transform: AWS::Serverless-2016-10-31
 Description: LifeMaxxing backend - Cognito + HTTP API + Lambda + DynamoDB (on-demand)
 
 Parameters:
+  EnvironmentName:
+    Type: String
+    Default: prod
+    AllowedValues: [prod, dev]
+    Description: >
+      Which stack this is. Defaults to prod so the existing deploy command
+      (plain `sam deploy`) keeps behaving exactly as it does today. Every
+      resource property gated on this (see IsProd condition) evaluates to
+      today's literal value when this is "prod" - changing this template
+      never replaces or renames a live prod resource.
   AppleAppId:
     Type: String
     Default: ''
@@ -67,6 +77,7 @@ Parameters:
 Conditions:
   HasAppleSignIn: !Not [!Equals [!Ref AppleSignInServicesId, '']]
   HasGoogleSignIn: !Not [!Equals [!Ref GoogleOAuthClientId, '']]
+  IsProd: !Equals [!Ref EnvironmentName, prod]
 
 Globals:
   Function:
@@ -98,7 +109,7 @@ Resources:
   SharedLayer:
     Type: AWS::Serverless::LayerVersion
     Properties:
-      LayerName: lifemaxxing-shared
+      LayerName: !If [IsProd, lifemaxxing-shared, lifemaxxing-shared-dev]
       ContentUri: layers/shared/
       CompatibleRuntimes:
         - nodejs20.x
@@ -112,7 +123,7 @@ Resources:
   CognitoUserPool:
     Type: AWS::Cognito::UserPool
     Properties:
-      UserPoolName: lifemaxxing-users
+      UserPoolName: !If [IsProd, lifemaxxing-users, lifemaxxing-users-dev]
       AutoVerifiedAttributes:
         - email
       UsernameAttributes:
@@ -153,7 +164,10 @@ Resources:
     Type: AWS::Cognito::UserPoolDomain
     Properties:
       UserPoolId: !Ref CognitoUserPool
-      Domain: !Sub "lifemaxxing-${AWS::AccountId}"
+      Domain: !If
+        - IsProd
+        - !Sub "lifemaxxing-${AWS::AccountId}"
+        - !Sub "lifemaxxing-dev-${AWS::AccountId}"
       # Pin hosted UI (classic) explicitly rather than relying on an
       # undocumented default - AWS's own CreateUserPoolDomain reference
       # doesn't state what version applies when this is omitted, and classic
@@ -376,13 +390,16 @@ Resources:
         - AttributeName: SK
           KeyType: RANGE
 
-  # PK=USER#<sub>. Three row shapes share this one table (no GSI needed -
+  # PK=USER#<sub>. Four row shapes share this one table (no GSI needed -
   # every access pattern is a Query or GetItem scoped to the owning user):
-  #   SK=GOAL#<goalId>               - a goal's definition (title/description/status/order)
+  #   SK=GOAL#<goalId>               - a goal's definition (title/description/status/order/milestones)
   #   SK=CHECKIN#<goalId>#<date>     - one day's check-in for one goal (optional note); never deleted except by undo-today
   #   SK=XPGATE#<date>               - permanent once-per-day anti-replay marker + the
   #                                     reversal snapshot (see checkInPersonalGoal/undoPersonalGoalCheckIn);
   #                                     never deleted, even on undo
+  #   SK=META                        - activeGoalCount, maintained atomically alongside every
+  #                                     create/archive/achieve/reactivate so the 5-active-goal cap
+  #                                     can't race (see createPersonalGoal/updatePersonalGoal)
   PersonalGoalsTable:
     Type: AWS::DynamoDB::Table
     Properties:
@@ -670,6 +687,7 @@ Resources:
               Action:
                 - dynamodb:Query
                 - dynamodb:PutItem
+                - dynamodb:TransactWriteItems
               Resource: !GetAtt PersonalGoalsTable.Arn
       Events:
         CreatePersonalGoal:
@@ -690,7 +708,9 @@ Resources:
               Action:
                 - dynamodb:GetItem
                 - dynamodb:Query
+                - dynamodb:PutItem
                 - dynamodb:UpdateItem
+                - dynamodb:TransactWriteItems
               Resource: !GetAtt PersonalGoalsTable.Arn
             - Effect: Allow
               Action: dynamodb:GetItem
@@ -811,6 +831,29 @@ Resources:
           Properties:
             ApiId: !Ref HttpApi
             Path: /me/goals/{goalId}/history
+            Method: GET
+
+  GetPersonalGoalHeatmapFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: lambdas/getPersonalGoalHeatmap/
+      Handler: index.handler
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:Query
+              Resource: !GetAtt PersonalGoalsTable.Arn
+            - Effect: Allow
+              Action: dynamodb:GetItem
+              Resource: !GetAtt UsersTable.Arn
+      Events:
+        GetPersonalGoalHeatmap:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /me/goals/{goalId}/heatmap
             Method: GET
 
   GetMeFunction:
@@ -1764,7 +1807,10 @@ Outputs:
     Value: !Ref CognitoUserPoolClient
   CognitoHostedUIDomain:
     Description: Classic Hosted UI domain - use as Constants.cognitoDomain (no https://, no trailing slash).
-    Value: !Sub "lifemaxxing-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"
+    Value: !If
+      - IsProd
+      - !Sub "lifemaxxing-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"
+      - !Sub "lifemaxxing-dev-${AWS::AccountId}.auth.${AWS::Region}.amazoncognito.com"
   UsersTableName:
     Value: !Ref UsersTable
   CategoryStatsTableName:

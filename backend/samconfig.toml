@@ -7,3 +7,17 @@ s3_prefix = "lifemaxxing-backend"
 region = "us-east-1"
 confirm_changeset = true
 capabilities = "CAPABILITY_IAM"
+
+# Separate, isolated dev stack - deploy with `sam deploy --config-env dev`.
+# Leaves [default...] above (today's plain `sam deploy`, used for prod)
+# completely untouched. Apple/Google sign-in params are deliberately left
+# unset here (the template already skips provisioning those identity
+# providers when blank), so dev needs zero real OAuth secrets.
+[dev.deploy.parameters]
+stack_name = "lifemaxxing-backend-dev"
+resolve_s3 = true
+s3_prefix = "lifemaxxing-backend-dev"
+region = "us-east-1"
+confirm_changeset = true
+capabilities = "CAPABILITY_IAM"
+parameter_overrides = "EnvironmentName=dev AppleEnvironment=Sandbox"
