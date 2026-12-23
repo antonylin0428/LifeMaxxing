@@ -1,20 +1,24 @@
 import SwiftUI
 
-/// Optional progress note, opened from the small note icon next to a goal
-/// row - separate from the checkbox tap so checking in stays a single,
-/// instant tap, and adding context is only ever a second, optional step.
-struct PersonalGoalNoteSheet: View {
+/// Logging progress on a goal, opened from "+ Log Progress" - separate from
+/// the row's own tap target so logging stays a single, fast action and
+/// adding context is purely optional. Doubles as the review/edit surface
+/// once today's progress is already logged, including the undo path that
+/// used to live on a now-removed checkbox.
+struct LogProgressSheet: View {
     let goal: PersonalGoal
     let onSave: (String?) -> Void
+    var onUndo: (() -> Void)? = nil
 
     @State private var note: String
     @Environment(\.dismiss) private var dismiss
 
     private static let maxLength = 280
 
-    init(goal: PersonalGoal, onSave: @escaping (String?) -> Void) {
+    init(goal: PersonalGoal, onSave: @escaping (String?) -> Void, onUndo: (() -> Void)? = nil) {
         self.goal = goal
         self.onSave = onSave
+        self.onUndo = onUndo
         _note = State(initialValue: goal.todayNote ?? "")
     }
 
@@ -28,13 +32,13 @@ struct PersonalGoalNoteSheet: View {
                         .foregroundStyle(Theme.textPrimary)
                         .padding(.top, 8)
 
-                    Text("What did you do today?")
+                    Text("What did you do toward this goal today?")
                         .font(Theme.font(14, .regular))
                         .foregroundStyle(Theme.textSecondary)
 
                     ZStack(alignment: .topLeading) {
                         if note.isEmpty {
-                            Text("e.g. Practiced chord transitions for 20 minutes.")
+                            Text("Practiced chords for 20 minutes… (optional)")
                                 .font(Theme.font(15))
                                 .foregroundStyle(Theme.textSecondary.opacity(0.6))
                                 .padding(.horizontal, 14).padding(.top, 12)
@@ -51,25 +55,38 @@ struct PersonalGoalNoteSheet: View {
                     .background(Theme.surface)
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
 
+                    Button {
+                        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+                        onSave(trimmed.isEmpty ? nil : trimmed)
+                        dismiss()
+                    } label: {
+                        Text(goal.checkedInToday ? "Save" : "Log Progress")
+                    }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .padding(.top, 4)
+
+                    if goal.checkedInToday, let onUndo {
+                        Button(role: .destructive) {
+                            onUndo()
+                            dismiss()
+                        } label: {
+                            Text("Undo Today's Progress")
+                                .font(Theme.font(14, .regular))
+                                .frame(maxWidth: .infinity)
+                        }
+                        .padding(.top, 2)
+                    }
+
                     Spacer()
                 }
                 .padding(20)
             }
-            .navigationTitle("Progress Note")
+            .navigationTitle(goal.checkedInToday ? "Today's Progress" : "Log Progress")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cancel") { dismiss() }
                         .foregroundStyle(Theme.textSecondary)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Save") {
-                        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                        onSave(trimmed.isEmpty ? nil : trimmed)
-                        dismiss()
-                    }
-                    .font(Theme.font(16, .regular))
-                    .foregroundStyle(Theme.ink)
                 }
             }
         }

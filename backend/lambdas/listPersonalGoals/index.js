@@ -47,6 +47,8 @@ exports.handler = async (event) => {
       description: g.description ?? null,
       status: g.status,
       order: g.order ?? 0,
+      milestones: g.milestones ?? [],
+      lastCheckInDate: g.lastCheckInDate ?? null,
       createdAt: g.createdAt,
       updatedAt: g.updatedAt,
       checkedInToday: !!checkInMap[g.goalId],

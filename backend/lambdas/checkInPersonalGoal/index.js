@@ -7,6 +7,7 @@ const {
   todayString,
   computeCompletionUpdate,
   evaluateAchievements,
+  buildPersonalGoalGateTransactItem,
   http,
   dynamo,
   normalizeOptionalText,
@@ -61,9 +62,36 @@ exports.handler = async (event) => {
     return http.ok({ goalId, date: serverDate, note, checkedIn: true, reward: null });
   }
 
-  await ddb.send(new PutCommand({
+  try {
+    await ddb.send(new PutCommand({
+      TableName: PERSONAL_GOALS_TABLE,
+      Item: { ...checkInKey, goalId, date: serverDate, note, createdAt: nowIso, updatedAt: nowIso },
+      ConditionExpression: 'attribute_not_exists(PK)',
+    }));
+  } catch (err) {
+    if (err.name !== 'ConditionalCheckFailedException') throw err;
+    // Lost a race with a near-simultaneous check-in on this same goal - the
+    // row exists either way now, so make sure this request's note still
+    // wins rather than silently dropping it. Whichever request's XP
+    // transaction below actually succeeds is still arbitrated correctly by
+    // the DailyLogs/XPGATE conditions, independent of this.
+    await ddb.send(new UpdateCommand({
+      TableName: PERSONAL_GOALS_TABLE,
+      Key: checkInKey,
+      UpdateExpression: 'SET note = :note, updatedAt = :now',
+      ExpressionAttributeValues: { ':note': note, ':now': nowIso },
+    }));
+  }
+
+  // Cached on the goal item itself (like CategoryStats.lastCompletedDate)
+  // so listPersonalGoals can show "Last progress: 3 days ago" for every
+  // goal in one cheap read, without a history/heatmap query per goal.
+  // Independent of whether this check-in actually earns XP below.
+  await ddb.send(new UpdateCommand({
     TableName: PERSONAL_GOALS_TABLE,
-    Item: { ...checkInKey, goalId, date: serverDate, note, createdAt: nowIso, updatedAt: nowIso },
+    Key: { PK: `USER#${userSub}`, SK: `GOAL#${goalId}` },
+    UpdateExpression: 'SET lastCheckInDate = :serverDate',
+    ExpressionAttributeValues: { ':serverDate': serverDate },
   }));
 
   const { Item: categoryStatsItem } = await ddb.send(new GetCommand({
@@ -97,6 +125,40 @@ exports.handler = async (event) => {
   const xpEventSK = `EVENT#${nowIso}#${randomUUID()}`;
   const xpGateKey = { PK: `USER#${userSub}`, SK: `XPGATE#${serverDate}` };
 
+  // The gate row is permanent (never deleted, even on undo) so a
+  // check-in/undo/check-in loop can't farm XP - but that means a *reversed*
+  // gate still exists, and the original unconditional "create if absent"
+  // Put could never succeed again for the rest of that day, permanently
+  // blocking any further legitimate award even though the user currently
+  // has zero valid check-ins. Reading the row first lets a reversed gate be
+  // reopened (via a conditioned Update) instead of only ever created once.
+  const { Item: existingGate } = await ddb.send(new GetCommand({ TableName: PERSONAL_GOALS_TABLE, Key: xpGateKey }));
+
+  // Deliberately stores a *delta* (finalXPAwarded, whether this was the
+  // day's first activity) rather than an absolute snapshot of Users'
+  // totalXP/totalXPToday/activeDaysAllTime/rank - those fields are shared
+  // across every category, so another category's legitimate completion can
+  // change them between award and undo. An absolute restore would silently
+  // erase that other progress; a relative ADD of the exact awarded amount
+  // cannot, regardless of what else has happened to the row since. See
+  // undoPersonalGoalCheckIn for the reversal side of this.
+  // previousCategoryStats is still a full snapshot because PERSONAL_GOALS'
+  // own CategoryStats row can only be touched by this same gate (once/day)
+  // or streakFreeze/weeklyMaintenance - undo explicitly restores only the
+  // fields this transaction itself wrote, never the freeze-related ones,
+  // so those two other writers can't be clobbered either.
+  const gateTransactItem = buildPersonalGoalGateTransactItem({
+    existingGate,
+    xpGateKey,
+    goalId,
+    xpEventSK,
+    finalXPAwarded: xp.finalXPAwarded,
+    wasFirstActivityOfDay: isFirstActivityToday,
+    previousCategoryStats: categoryStats,
+    nowIso,
+    tableName: PERSONAL_GOALS_TABLE,
+  });
+
   let xpAwarded = false;
   try {
     await ddb.send(new TransactWriteCommand({
@@ -114,43 +176,7 @@ exports.handler = async (event) => {
             ConditionExpression: 'attribute_not_exists(PK) AND attribute_not_exists(SK)',
           },
         },
-        {
-          // Permanent (never deleted, even on undo) anti-replay marker for
-          // this category+date - this is what stops a check-in/undo/
-          // check-in loop from farming XP, independent of whatever happens
-          // to the DailyLogs row above on undo.
-          //
-          // Deliberately stores a *delta* (finalXPAwarded, whether this was
-          // the day's first activity) rather than an absolute snapshot of
-          // Users' totalXP/totalXPToday/activeDaysAllTime/rank - those
-          // fields are shared across every category, so another category's
-          // legitimate completion can change them between award and undo.
-          // An absolute restore would silently erase that other progress;
-          // a relative ADD of the exact awarded amount cannot, regardless
-          // of what else has happened to the row since. See
-          // undoPersonalGoalCheckIn for the reversal side of this.
-          // previousCategoryStats is still a full snapshot because
-          // PERSONAL_GOALS' own CategoryStats row can only be touched by
-          // this same gate (once/day) or streakFreeze/weeklyMaintenance -
-          // undo explicitly restores only the fields this transaction
-          // itself wrote, never the freeze-related ones, so those two
-          // other writers can't be clobbered either.
-          Put: {
-            TableName: PERSONAL_GOALS_TABLE,
-            Item: {
-              ...xpGateKey,
-              date: serverDate,
-              triggeringGoalId: goalId,
-              xpEventSK,
-              finalXPAwarded: xp.finalXPAwarded,
-              wasFirstActivityOfDay: isFirstActivityToday,
-              previousCategoryStats: categoryStats,
-              reversed: false,
-              createdAt: nowIso,
-            },
-            ConditionExpression: 'attribute_not_exists(PK) AND attribute_not_exists(SK)',
-          },
-        },
+        gateTransactItem,
         {
           Put: {
             TableName: TableNames.XP_EVENTS,

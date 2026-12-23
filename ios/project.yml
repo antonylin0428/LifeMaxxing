@@ -74,6 +74,7 @@ targets:
     scheme:
       testTargets:
         - LifeMaxxingTests
+        - LifeMaxxingUITests
 
   LifeMaxxingTests:
     type: bundle.unit-test
@@ -81,6 +82,18 @@ targets:
     deploymentTarget: "17.0"
     sources:
       - path: LifeMaxxingTests
+    dependencies:
+      - target: LifeMaxxing
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: true
+
+  LifeMaxxingUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: LifeMaxxingUITests
     dependencies:
       - target: LifeMaxxing
     settings:

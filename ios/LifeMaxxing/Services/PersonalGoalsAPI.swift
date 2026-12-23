@@ -3,6 +3,7 @@ import Foundation
 private struct CreatePersonalGoalRequest: Encodable {
     let title: String
     let description: String?
+    let milestones: [PersonalGoalMilestone]?
 }
 
 /// nil for any field means "leave unchanged" - Codable omits nil optionals,
@@ -12,6 +13,7 @@ private struct UpdatePersonalGoalRequest: Encodable {
     let title: String?
     let description: String?
     let status: String?
+    let milestones: [PersonalGoalMilestone]?
 }
 
 private struct CheckInRequest: Encodable {
@@ -26,8 +28,8 @@ struct PersonalGoalsAPI {
         return response.goals
     }
 
-    func createGoal(title: String, description: String?) async throws -> PersonalGoal {
-        let body = CreatePersonalGoalRequest(title: title, description: description)
+    func createGoal(title: String, description: String?, milestones: [PersonalGoalMilestone] = []) async throws -> PersonalGoal {
+        let body = CreatePersonalGoalRequest(title: title, description: description, milestones: milestones)
         return try await APIClient.shared.request(path: "/me/goals", method: .post, body: body)
     }
 
@@ -35,9 +37,11 @@ struct PersonalGoalsAPI {
         goalId: String,
         title: String? = nil,
         description: String? = nil,
-        status: PersonalGoalStatus? = nil
+        status: PersonalGoalStatus? = nil,
+        milestones: [PersonalGoalMilestone]? = nil
     ) async throws -> PersonalGoal {
-        let body = UpdatePersonalGoalRequest(title: title, description: description, status: status?.rawValue)
+        let body = UpdatePersonalGoalRequest(
+            title: title, description: description, status: status?.rawValue, milestones: milestones)
         return try await APIClient.shared.request(path: "/me/goals/\(goalId)", method: .put, body: body)
     }
 
@@ -50,9 +54,15 @@ struct PersonalGoalsAPI {
         try await APIClient.shared.request(path: "/me/goals/\(goalId)/checkin", method: .delete)
     }
 
-    func getHistory(goalId: String) async throws -> [PersonalGoalCheckIn] {
-        let response: PersonalGoalHistoryResponse = try await APIClient.shared.request(
-            path: "/me/goals/\(goalId)/history", method: .get)
-        return response.checkIns
+    /// `before` pages backward through older entries - pass the previous
+    /// page's `nextBefore` to load more, omit it for the first page.
+    func getHistory(goalId: String, before: String? = nil) async throws -> PersonalGoalHistoryResponse {
+        var path = "/me/goals/\(goalId)/history"
+        if let before { path += "?before=\(before)" }
+        return try await APIClient.shared.request(path: path, method: .get)
+    }
+
+    func getHeatmap(goalId: String) async throws -> PersonalGoalHeatmapResponse {
+        try await APIClient.shared.request(path: "/me/goals/\(goalId)/heatmap", method: .get)
     }
 }

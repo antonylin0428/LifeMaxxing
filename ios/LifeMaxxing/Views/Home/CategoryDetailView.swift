@@ -35,14 +35,6 @@ struct CategoryDetailView: View {
     @State private var checkInHours = 0
     @State private var checkInMins = 0
 
-    // Personal Goals
-    @State private var personalGoals: [PersonalGoal] = []
-    @State private var isLoadingPersonalGoals = false
-    @State private var showingCreateGoal = false
-    @State private var editingGoal: PersonalGoal?
-    @State private var noteEditingGoal: PersonalGoal?
-    @State private var showingOtherGoals = false
-
     private var isCompletedToday: Bool {
         guard let last = stat?.lastCompletedDate else { return false }
         return last == Date().localDayString
@@ -50,32 +42,34 @@ struct CategoryDetailView: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 20) {
-                heroSection
-                if let s = stat {
-                    statsRow(s)
-                }
-                if categoryId == .fitness {
-                    if !isCompletedToday { fitnessPhotoCard }
-                    fitnessSubmitCTA
-                    if !myGymPhotos.isEmpty { myGymPhotosSection }
-                } else if categoryId == .focus {
-                    focusTimerCard
-                    focusSubmitCTA
-                    if !focusTimer.sessions.isEmpty {
-                        focusSessionsList
+            if categoryId == .personalGoals {
+                PersonalGoalsSectionView(categoryId: categoryId, initialStat: initialStat, onComplete: onComplete)
+            } else {
+                VStack(spacing: 20) {
+                    heroSection
+                    if let s = stat {
+                        statsRow(s)
                     }
-                } else if categoryId == .screenDiscipline {
-                    screenGoalCard
-                    screenCheckInSection
-                } else if categoryId == .personalGoals {
-                    personalGoalsSection
-                } else {
-                    promptCard
-                    ctaSection
+                    if categoryId == .fitness {
+                        if !isCompletedToday { fitnessPhotoCard }
+                        fitnessSubmitCTA
+                        if !myGymPhotos.isEmpty { myGymPhotosSection }
+                    } else if categoryId == .focus {
+                        focusTimerCard
+                        focusSubmitCTA
+                        if !focusTimer.sessions.isEmpty {
+                            focusSessionsList
+                        }
+                    } else if categoryId == .screenDiscipline {
+                        screenGoalCard
+                        screenCheckInSection
+                    } else {
+                        promptCard
+                        ctaSection
+                    }
                 }
+                .padding(.bottom, 36 + Theme.tabBarClearance)
             }
-            .padding(.bottom, 36 + Theme.tabBarClearance)
         }
         .lmBackground()
         .navigationTitle(categoryId.displayName)
@@ -88,15 +82,6 @@ struct CategoryDetailView: View {
             }
             if categoryId == .fitness, let photos = try? await FeedAPI.shared.getMyGymPhotos() {
                 myGymPhotos = photos
-            }
-            if categoryId == .personalGoals {
-                // Same idea as `stat = initialStat` above: show whatever's
-                // already warm from AppState instantly, then let
-                // loadPersonalGoals() quietly refresh it in the background.
-                if let cached = appState.cachedPersonalGoals {
-                    personalGoals = cached
-                }
-                await loadPersonalGoals()
             }
         }
         .onChange(of: selectedPhotoItem) { _, item in
@@ -120,44 +105,10 @@ struct CategoryDetailView: View {
             }
             .ignoresSafeArea()
         }
-        .sheet(isPresented: $showingCreateGoal) {
-            CreateEditPersonalGoalSheet(goal: nil) { title, description in
-                Task { await createPersonalGoal(title: title, description: description) }
-            }
-        }
-        .sheet(item: $editingGoal) { goal in
-            CreateEditPersonalGoalSheet(goal: goal) { title, description in
-                Task { await updatePersonalGoal(goal, title: title, description: description) }
-            }
-        }
-        .sheet(item: $noteEditingGoal) { goal in
-            PersonalGoalNoteSheet(goal: goal) { note in
-                Task { await checkInPersonalGoal(goal, note: note) }
-            }
-        }
         .onAppear {
             Analytics.shared.logOnce(.firstGoalStarted(categoryId: categoryId))
             guard categoryId == .focus else { return }
             focusTimer.tick()
-        }
-        // Mirrors every local mutation (create/update/check-in/undo/archive)
-        // into the shared cache immediately, not just the background
-        // refetch above - so popping back in after e.g. creating a goal
-        // shows it instantly instead of a stale cache for a moment.
-        .onChange(of: personalGoals) { _, goals in
-            guard categoryId == .personalGoals else { return }
-            appState.cachedPersonalGoals = goals
-        }
-        // Re-fires every time this screen comes back into view, including
-        // after popping back from PersonalGoalDetailView - that's the one
-        // place a goal's status/title can change, and it has no other way
-        // to inform this list (it's one level higher in the nav stack).
-        // Firing once extra on first appearance (alongside the .task above)
-        // is a negligible, already-accepted cost in this file (.onAppear is
-        // used the same way for Analytics/focusTimer above).
-        .onAppear {
-            guard categoryId == .personalGoals else { return }
-            Task { await loadPersonalGoals() }
         }
         // Every completion path (plain, focus session, workout photo, screen
         // time) ends by assigning the server's response to `reward`, so this
@@ -776,219 +727,6 @@ struct CategoryDetailView: View {
         }
     }
 
-    // MARK: - Personal Goals
-
-    private var activePersonalGoals: [PersonalGoal] {
-        personalGoals.filter { $0.status == .active }.sorted { $0.order < $1.order }
-    }
-
-    private var otherPersonalGoals: [PersonalGoal] {
-        personalGoals.filter { $0.status != .active }.sorted { $0.updatedAt > $1.updatedAt }
-    }
-
-    private var atPersonalGoalLimit: Bool { activePersonalGoals.count >= 5 }
-
-    private var personalGoalsSection: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            if personalGoals.isEmpty {
-                if isLoadingPersonalGoals {
-                    EmptyView()
-                } else {
-                    personalGoalsEmptyState
-                }
-            } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Today's Goals")
-                        .font(Theme.font(12))
-                        .foregroundStyle(Theme.textSecondary)
-                        .textCase(.uppercase)
-                        .tracking(0.8)
-
-                    VStack(spacing: 0) {
-                        ForEach(activePersonalGoals) { goal in
-                            personalGoalRow(goal)
-                        }
-                        addGoalRow
-                    }
-                    .background(Theme.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    .shadow(color: .black.opacity(0.04), radius: 8, x: 0, y: 3)
-
-                    Text("The first goal you check into each day earns this category's XP — checking into more won't earn extra. Different goals can keep the same streak going.")
-                        .font(Theme.font(13))
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineSpacing(3)
-                }
-                .padding(.horizontal, 20)
-            }
-
-            if !otherPersonalGoals.isEmpty {
-                otherGoalsSection
-                    .padding(.horizontal, 20)
-            }
-        }
-    }
-
-    private var personalGoalsEmptyState: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "target")
-                .font(Theme.font(33))
-                .foregroundStyle(Theme.textSecondary.opacity(0.4))
-            Text(categoryId.questPrompt)
-                .font(Theme.font(15))
-                .foregroundStyle(Theme.textSecondary)
-                .multilineTextAlignment(.center)
-            Button {
-                showingCreateGoal = true
-            } label: {
-                Text("Add Goal")
-            }
-            .buttonStyle(PrimaryButtonStyle())
-            .padding(.horizontal, 40)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 32)
-        .padding(.horizontal, 20)
-        .background(Theme.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .shadow(color: .black.opacity(0.04), radius: 8, x: 0, y: 3)
-        .padding(.horizontal, 20)
-    }
-
-    private func personalGoalRow(_ goal: PersonalGoal) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                personalGoalCheckToggle(for: goal)
-
-                NavigationLink(value: PersonalGoalNavigationTarget(goal: goal)) {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(goal.title)
-                                .font(Theme.font(16, .regular))
-                                .foregroundStyle(Theme.textPrimary)
-                            if let description = goal.description, !description.isEmpty {
-                                Text(description)
-                                    .font(Theme.font(12))
-                                    .foregroundStyle(Theme.textSecondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(Theme.font(12, .regular))
-                            .foregroundStyle(Theme.textSecondary.opacity(0.4))
-                    }
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    noteEditingGoal = goal
-                } label: {
-                    Image(systemName: goal.checkedInToday ? "note.text" : "note.text.badge.plus")
-                        .font(Theme.font(16, .regular))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-
-            Divider().padding(.leading, 16)
-        }
-    }
-
-    private func personalGoalCheckToggle(for goal: PersonalGoal) -> some View {
-        Button {
-            Task { await toggleCheckIn(goal) }
-        } label: {
-            ZStack {
-                Circle().fill(goal.checkedInToday ? Theme.accentGreen : Theme.surface)
-                Circle().strokeBorder(goal.checkedInToday ? Color.clear : Theme.border, lineWidth: 1.5)
-                if goal.checkedInToday {
-                    Image(systemName: "checkmark")
-                        .font(Theme.font(12, .semibold))
-                        .foregroundStyle(.white)
-                }
-            }
-            .frame(width: 26, height: 26)
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var addGoalRow: some View {
-        Button {
-            showingCreateGoal = true
-        } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle().strokeBorder(Theme.accent.opacity(atPersonalGoalLimit ? 0.2 : 0.5), lineWidth: 1.5)
-                    Image(systemName: "plus")
-                        .font(Theme.font(12, .semibold))
-                        .foregroundStyle(atPersonalGoalLimit ? Theme.textSecondary.opacity(0.4) : Theme.accent)
-                }
-                .frame(width: 26, height: 26)
-                Text(atPersonalGoalLimit ? "Archive a goal to add a new one" : "Add Goal")
-                    .font(Theme.font(16, atPersonalGoalLimit ? .regular : .semibold))
-                    .foregroundStyle(atPersonalGoalLimit ? Theme.textSecondary.opacity(0.5) : Theme.accent)
-                Spacer()
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-        }
-        .buttonStyle(.plain)
-        .disabled(atPersonalGoalLimit)
-    }
-
-    private var otherGoalsSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button {
-                withAnimation(.spring(duration: 0.25)) { showingOtherGoals.toggle() }
-            } label: {
-                HStack {
-                    Text("Archived & Achieved (\(otherPersonalGoals.count))")
-                        .font(Theme.font(13, .regular))
-                        .foregroundStyle(Theme.textSecondary)
-                    Spacer()
-                    Image(systemName: showingOtherGoals ? "chevron.up" : "chevron.down")
-                        .font(Theme.font(11, .regular))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-            }
-            .buttonStyle(.plain)
-
-            if showingOtherGoals {
-                VStack(spacing: 0) {
-                    ForEach(otherPersonalGoals) { goal in
-                        otherGoalRow(goal)
-                    }
-                }
-                .background(Theme.surface)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-            }
-        }
-    }
-
-    private func otherGoalRow(_ goal: PersonalGoal) -> some View {
-        NavigationLink(value: PersonalGoalNavigationTarget(goal: goal)) {
-            HStack(spacing: 12) {
-                Image(systemName: goal.status == .achieved ? "star.fill" : "archivebox.fill")
-                    .font(Theme.font(14, .regular))
-                    .foregroundStyle(goal.status == .achieved ? Color(hex: "E6A800") : Theme.textSecondary.opacity(0.5))
-                Text(goal.title)
-                    .font(Theme.font(15, .regular))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(Theme.font(11, .regular))
-                    .foregroundStyle(Theme.textSecondary.opacity(0.4))
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-        .buttonStyle(.plain)
-    }
-
     // MARK: - Helpers
 
     // MARK: - Focus: Sessions List
@@ -1145,99 +883,4 @@ struct CategoryDetailView: View {
         }
     }
 
-    // MARK: - Personal Goals: Actions
-
-    private func loadPersonalGoals() async {
-        isLoadingPersonalGoals = true
-        defer { isLoadingPersonalGoals = false }
-        if let goals = try? await PersonalGoalsAPI.shared.listGoals() {
-            personalGoals = goals
-            appState.cachedPersonalGoals = goals
-        }
-    }
-
-    private func createPersonalGoal(title: String, description: String?) async {
-        do {
-            let goal = try await PersonalGoalsAPI.shared.createGoal(title: title, description: description)
-            personalGoals.append(goal)
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func updatePersonalGoal(_ goal: PersonalGoal, title: String, description: String?) async {
-        do {
-            let updated = try await PersonalGoalsAPI.shared.updateGoal(
-                goalId: goal.goalId, title: title, description: description)
-            if let idx = personalGoals.firstIndex(where: { $0.goalId == goal.goalId }) {
-                personalGoals[idx] = updated
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    /// Checkbox tap: checks in with no note if unchecked, undoes today's
-    /// check-in if already checked - the fast, single-tap path the note
-    /// sheet (checkInPersonalGoal(_:note:)) exists alongside for.
-    private func toggleCheckIn(_ goal: PersonalGoal) async {
-        do {
-            if goal.checkedInToday {
-                let response = try await PersonalGoalsAPI.shared.undoCheckIn(goalId: goal.goalId)
-                applyCheckInState(goalId: goal.goalId, checkedIn: response.checkedIn, note: nil)
-                if response.xpReconciled {
-                    await refreshCategoryCompletionState()
-                }
-            } else {
-                let response = try await PersonalGoalsAPI.shared.checkIn(goalId: goal.goalId)
-                applyCheckInState(goalId: goal.goalId, checkedIn: response.checkedIn, note: response.note)
-                if let newReward = response.reward {
-                    reward = newReward
-                    await refreshCategoryCompletionState()
-                    onComplete?()
-                }
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func checkInPersonalGoal(_ goal: PersonalGoal, note: String?) async {
-        do {
-            let response = try await PersonalGoalsAPI.shared.checkIn(goalId: goal.goalId, note: note)
-            applyCheckInState(goalId: goal.goalId, checkedIn: response.checkedIn, note: response.note)
-            if let newReward = response.reward {
-                reward = newReward
-                await refreshCategoryCompletionState()
-                onComplete?()
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func applyCheckInState(goalId: String, checkedIn: Bool, note: String?) {
-        guard let idx = personalGoals.firstIndex(where: { $0.goalId == goalId }) else { return }
-        let g = personalGoals[idx]
-        personalGoals[idx] = PersonalGoal(
-            goalId: g.goalId, title: g.title, description: g.description, status: g.status,
-            order: g.order, createdAt: g.createdAt, updatedAt: g.updatedAt,
-            checkedInToday: checkedIn, todayNote: checkedIn ? note : nil)
-    }
-
-    /// Re-fetches the category's own stat (streak/XP, the "Today" tile) and
-    /// keeps appState.completedTodayIds in sync with the real server state -
-    /// needed both when a check-in just earned the day's XP and when an
-    /// undo just reversed it back to incomplete.
-    private func refreshCategoryCompletionState() async {
-        if let fresh = try? await ProfileAPI.shared.getCategories()
-            .first(where: { $0.categoryId == categoryId }) {
-            stat = fresh
-        }
-        if isCompletedToday {
-            appState.completedTodayIds.insert(categoryId)
-        } else {
-            appState.completedTodayIds.remove(categoryId)
-        }
-    }
 }

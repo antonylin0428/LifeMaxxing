@@ -58,6 +58,27 @@ exports.handler = async (event) => {
     throw err;
   }
 
+  // Recompute the goal's own cached lastCheckInDate now that today's entry
+  // is gone - it must revert to whatever the *previous* check-in was, not
+  // just be cleared, since the goal may well have a longer history than
+  // just today. A cheap single-item descending query gives the new most
+  // recent date (or none) directly.
+  const { Items: remainingCheckIns = [] } = await ddb.send(new QueryCommand({
+    TableName: PERSONAL_GOALS_TABLE,
+    KeyConditionExpression: 'PK = :pk AND begins_with(SK, :prefix)',
+    ExpressionAttributeValues: { ':pk': `USER#${userSub}`, ':prefix': `CHECKIN#${goalId}#` },
+    ScanIndexForward: false,
+    Limit: 1,
+  }));
+  const newLastCheckInDate = remainingCheckIns[0]?.date ?? null;
+  await ddb.send(new UpdateCommand({
+    TableName: PERSONAL_GOALS_TABLE,
+    Key: { PK: `USER#${userSub}`, SK: `GOAL#${goalId}` },
+    ...(newLastCheckInDate
+      ? { UpdateExpression: 'SET lastCheckInDate = :d', ExpressionAttributeValues: { ':d': newLastCheckInDate } }
+      : { UpdateExpression: 'REMOVE lastCheckInDate' }),
+  }));
+
   // Does any OTHER active goal still have a check-in today? If so, the
   // category stays complete and no XP reversal happens.
   const { Items: allGoals = [] } = await ddb.send(new QueryCommand({
@@ -147,8 +168,16 @@ exports.handler = async (event) => {
           Update: {
             TableName: TableNames.USERS,
             Key: { PK: `USER#${userSub}`, SK: 'PROFILE' },
+            // totalXPTodayDate is only cleared when this was genuinely the
+            // day's only activity (same condition as the activeDaysAllTime
+            // decrement) - computeCompletionUpdate derives isFirstActivityToday
+            // from totalXPTodayDate, so leaving it stuck on today's date would
+            // make a same-day redo wrongly think today's activity already
+            // happened and skip re-incrementing activeDaysAllTime, even though
+            // the ADD below just decremented it.
             UpdateExpression: 'ADD totalXP :negXP, totalXPToday :negXP'
-              + (shouldDecrementActiveDays ? ', activeDaysAllTime :negOne' : ''),
+              + (shouldDecrementActiveDays ? ', activeDaysAllTime :negOne' : '')
+              + (shouldDecrementActiveDays ? ' REMOVE totalXPTodayDate' : ''),
             ExpressionAttributeValues: {
               ':negXP': -finalXPAwarded,
               ...(shouldDecrementActiveDays ? { ':negOne': -1 } : {}),
@@ -194,10 +223,13 @@ exports.handler = async (event) => {
     console.error('rank recompute after undo failed', err);
   }
 
-  // Flag the gate as reversed (non-blocking) - this row is never deleted,
-  // so a fresh check-in later today still fails its conditional Put and
-  // cannot re-earn XP. Previously-granted achievements are deliberately NOT
-  // revoked here (one-way in spirit, matching the rest of the app).
+  // Flag the gate as reversed (non-blocking) - this row is never deleted.
+  // A later check-in today reopens it via a conditioned Update (see
+  // buildPersonalGoalGateTransactItem/checkInPersonalGoal), so XP can be
+  // re-earned exactly once; it's this flag, not the row's existence, that
+  // anti-replay now depends on. Previously-granted achievements are
+  // deliberately NOT revoked here (one-way in spirit, matching the rest of
+  // the app).
   try {
     await ddb.send(new UpdateCommand({
       TableName: PERSONAL_GOALS_TABLE,
