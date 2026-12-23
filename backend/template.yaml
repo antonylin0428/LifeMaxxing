@@ -220,9 +220,16 @@ Resources:
       UserPoolId: !Ref CognitoUserPool
       ClientName: lifemaxxing-ios
       GenerateSecret: false # public mobile client, no client secret - PKCE is the protection
-      ExplicitAuthFlows:
-        - ALLOW_USER_SRP_AUTH
-        - ALLOW_REFRESH_TOKEN_AUTH
+      # ALLOW_USER_PASSWORD_AUTH is dev-only test tooling (scripted
+      # integration tests need a one-call InitiateAuth instead of
+      # implementing SRP) - the iOS app itself only ever uses
+      # ALLOW_USER_SRP_AUTH (see AuthService.swift), and prod's client never
+      # gets this flow, so this changes nothing about prod's real attack
+      # surface.
+      ExplicitAuthFlows: !If
+        - IsProd
+        - [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+        - [ALLOW_USER_SRP_AUTH, ALLOW_REFRESH_TOKEN_AUTH, ALLOW_USER_PASSWORD_AUTH]
       # Deliberately !Ref the IdP resources here instead of hardcoding the
       # literal "Google"/"SignInWithApple" strings (Ref on a
       # UserPoolIdentityProvider returns its ProviderName). This gives
